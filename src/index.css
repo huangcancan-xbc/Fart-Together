@@ -1,0 +1,134 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Nunito', system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+/* Glossy translucent candy-frost container */
+.candy-glass {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(226, 248, 255, 0.84) 100%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 2.5px solid rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 10px 26px rgba(12, 74, 110, 0.2),
+    inset 0 2px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* Chunky 3D candy-sticker game title typography */
+.candy-logo-text {
+  color: #ffffff;
+  -webkit-text-stroke: 2.5px #0c4a6e;
+  paint-order: stroke fill;
+  text-shadow:
+    0 2px 0 #0284c7,
+    0 4px 0 #0369a1,
+    0 6px 0 #0c4a6e,
+    0 12px 22px rgba(12, 74, 110, 0.42);
+}
+
+.candy-logo-sub {
+  text-shadow: 0 2px 6px rgba(12, 74, 110, 0.35);
+}
+
+/* Glossy jelly toy button specular top highlight & shimmer */
+.jelly-btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.jelly-btn::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 4px;
+  height: 36%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.04) 100%);
+  pointer-events: none;
+}
+
+.jelly-btn::after {
+  content: '';
+  position: absolute;
+  top: -30%;
+  left: -60%;
+  width: 38%;
+  height: 160%;
+  transform: rotate(22deg);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.48), transparent);
+  animation: candySweep 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Subtle diagonal frost stripes for reserved multiplayer tickets */
+.ice-locked-pattern {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.56),
+    rgba(255, 255, 255, 0.56) 10px,
+    rgba(207, 242, 255, 0.46) 10px,
+    rgba(207, 242, 255, 0.46) 20px
+  );
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+@keyframes candySweep {
+  0%,
+  58% {
+    left: -60%;
+  }
+  100% {
+    left: 135%;
+  }
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(-1deg);
+  }
+}
+
+@keyframes stickerBob {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.05);
+  }
+}
+
+.animate-float {
+  animation: floatSlow 3.1s ease-in-out infinite;
+}
+
+.animate-sticker {
+  animation: stickerBob 2.4s ease-in-out infinite;
+}

@@ -1,0 +1,76 @@
+{
+  "values": [
+    {
+      "id": "tapFartImpulse",
+      "label": "单点轻噗推力",
+      "value": 7.8,
+      "min": 3.5,
+      "max": 14,
+      "step": 0.2
+    },
+    {
+      "id": "continuousFartAccel",
+      "label": "长按持续喷射推力",
+      "value": 23.2,
+      "min": 12,
+      "max": 36,
+      "step": 0.5
+    },
+    {
+      "id": "maxFartHoldSeconds",
+      "label": "满气量持续时长(秒)",
+      "value": 2.55,
+      "min": 1.2,
+      "max": 4.0,
+      "step": 0.05
+    },
+    {
+      "id": "gasRegenRate",
+      "label": "气量恢复速度(/秒)",
+      "value": 0.48,
+      "min": 0.2,
+      "max": 1.0,
+      "step": 0.02
+    },
+    {
+      "id": "poopSpawnChance",
+      "label": "放空耗尽生便便概率",
+      "value": 0.05,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "id": "fractureForceThreshold",
+      "label": "撞冰山碎冰阈值",
+      "value": 112,
+      "min": 70,
+      "max": 220,
+      "step": 5
+    },
+    {
+      "id": "pureIceLinearDamping",
+      "label": "镜面冰道阻尼(越小越滑)",
+      "value": 0.048,
+      "min": 0.02,
+      "max": 0.16,
+      "step": 0.004
+    },
+    {
+      "id": "seaLinearDamping",
+      "label": "水中阻力(越大越稳)",
+      "value": 0.92,
+      "min": 0.5,
+      "max": 1.5,
+      "step": 0.04
+    },
+    {
+      "id": "cameraShakeScale",
+      "label": "镜头震动强度",
+      "value": 1.0,
+      "min": 0,
+      "max": 1.6,
+      "step": 0.1
+    }
+  ]
+}
