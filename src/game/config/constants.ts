@@ -8,10 +8,10 @@ export const RAFT_RADIUS = 2.15;
 export const RAFT_HEIGHT = 0.62;
 
 export const DEFAULT_TUNING: TuningConfig = {
-  tapFartImpulse: 7.8,
-  continuousFartAccel: 23.2,
-  maxFartHoldSeconds: 2.55,
-  gasRegenRate: 0.48,
+  tapFartImpulse: 4.4,
+  continuousFartAccel: 23.5,
+  maxFartHoldSeconds: 7.2,
+  gasRegenRate: 0.34,
   poopSpawnChance: 0.05,
   fractureForceThreshold: 112,
   pureIceLinearDamping: 0.048,
@@ -20,12 +20,12 @@ export const DEFAULT_TUNING: TuningConfig = {
 };
 
 export const FART_LIMITS = {
-  /** Gas cost consumed per instant single-tap toot. */
-  tapGasCost: 0.14,
+  /** Gas cost consumed per gentle micro-tap toot (~20 taps per full tank!). */
+  tapGasCost: 0.05,
   /** Minimum remaining gas required to fire a tap toot. */
-  minTapGasRequired: 0.1,
+  minTapGasRequired: 0.035,
   /** Remaining gas threshold needed to exit exhausted cooldown after hitting 0%. */
-  exhaustRecoverThreshold: 0.22,
+  exhaustRecoverThreshold: 0.18,
   /** Interval (seconds) between continuous puff VFX emissions while holding fart. */
   jetPuffInterval: 0.075,
   blastStretchDuration: 0.24,
@@ -45,7 +45,6 @@ export interface ZonePhysicsSpec {
   thrustMultiplier: number;
   buoyancyStiffness?: number;
   buoyancyDamping?: number;
-  collapseTime?: number;
   label: string;
   accentHex: string;
 }
@@ -59,16 +58,6 @@ export const ZONE_PHYSICS: Record<TerrainZoneType, ZonePhysicsSpec> = {
     thrustMultiplier: 1.0,
     label: '镜面冰滑道',
     accentHex: '#38bdf8',
-  },
-  thin_ice: {
-    linearDamping: 0.075,
-    angularDamping: 0.4,
-    friction: 0.025,
-    lateralGrip: 0.1,
-    thrustMultiplier: 1.0,
-    collapseTime: 1.45,
-    label: '脆脆薄冰桥',
-    accentHex: '#f472b6',
   },
   broken_sea: {
     linearDamping: 0.92,

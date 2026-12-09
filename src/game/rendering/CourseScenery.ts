@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { MODEL_MANIFEST, SCENIC_PROP_TO_MODEL_ID } from '../assets/ModelManifest';
+import { createCandyFallbackProxy, modelAssets, ModelSlotHandle } from '../assets/ModelAssetManager';
 import { buildCoursePerimeterFrames, PerimeterFrame } from '../level/CoursePerimeter';
 import { SpineSample } from '../level/CourseSpline';
 import { ArchSpec, LevelDefinition, ScenicPropSpec } from '../level/LevelTypes';
@@ -9,14 +11,12 @@ import {
 } from './GlacierSculptor';
 import {
   createArchBannerTexture,
-  createCandyGummyMaterial,
   createCrystalIceMaterial,
   createFloatingSeaIceMaterial,
   createGlacierFloorMaterial,
   createInflatableMaterial,
   createSculptedGlacierMaterial,
   createSoftVinylMaterial,
-  createToyMetalMaterial,
   createWaterparkOceanMaterial,
   disposeObject3DResources,
   getSoftPuffTexture,
@@ -480,11 +480,13 @@ function buildWaterparkArch(spec: ArchSpec): THREE.Group {
 function buildScenicProp(
   spec: ScenicPropSpec,
   beaconHeads: THREE.Group[],
-  floatingProps: Array<{ group: THREE.Group; baseY: number; phase: number; gentle?: boolean }>
+  floatingProps: Array<{ group: THREE.Group; baseY: number; phase: number; gentle?: boolean }>,
+  slotHandles: ModelSlotHandle[]
 ): THREE.Group {
   const g = new THREE.Group();
 
   if (spec.kind === 'polar_pancake_floe') {
+    // Authentic Arctic drift pancake ice floe (remains procedural for crisp crystal translucency)
     const floeBase = new THREE.Mesh(
       new THREE.CylinderGeometry(1.42, 1.56, 0.56, 14),
       createCrystalIceMaterial(spec.colorHex ?? 0x7dd3fc, { opacity: 0.96 })
@@ -512,182 +514,50 @@ function buildScenicProp(
     gem.rotation.set(0.15, 0.4, -0.2);
     g.add(floeBase, frostRim, snowMound, gem);
     floatingProps.push({ group: g, baseY: spec.position[1], phase: spec.rotationY * 2.4, gentle: true });
-  } else if (spec.kind === 'polar_ice_crystals') {
-    const iceMat = createCrystalIceMaterial(spec.colorHex ?? 0x67e8f9, { opacity: 0.94 });
-    const snowMat = createSoftVinylMaterial(0xf8feff, { roughness: 0.36 });
-    const spireGeos: THREE.BufferGeometry[] = [];
-    const spires: Array<[number, number, number, number, number]> = [
-      [-0.7, 0.2, 0.34, 2.7, -0.12],
-      [-0.15, -0.28, 0.42, 3.6, 0.06],
-      [0.42, 0.14, 0.36, 3.0, 0.14],
-      [0.86, -0.22, 0.28, 2.2, -0.08],
-    ];
-    for (const [sx, sz, r, h, tilt] of spires) {
-      const sg = new THREE.ConeGeometry(r, h, 6);
-      sg.rotateZ(tilt);
-      sg.translate(sx, h * 0.48, sz);
-      spireGeos.push(sg);
+  } else {
+    const modelId = SCENIC_PROP_TO_MODEL_ID[spec.kind];
+    if (modelId) {
+      const mSpec = MODEL_MANIFEST[modelId];
+      const modelSlot = new THREE.Group();
+      modelSlot.add(createCandyFallbackProxy(spec.colorHex ?? mSpec.fallbackColor, 1.1, mSpec.targetMeters * 0.7));
+      g.add(modelSlot);
+      slotHandles.push(modelAssets.mountIntoSlot(modelSlot, modelId));
+
+      if (spec.kind === 'polar_ice_crystals') {
+        // Submerged sapphire root beneath waterline so shore crystals refract through the two-pass ocean!
+        const underwaterRoot = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.92, 0.48, 2.4, 8),
+          createCrystalIceMaterial(0x0ea5e9, { opacity: 0.95 })
+        );
+        underwaterRoot.position.y = -1.25;
+        g.add(underwaterRoot);
+      } else if (spec.kind === 'giant_popsicle') {
+        g.rotation.z = 0.14;
+      } else if (spec.kind === 'beach_umbrella') {
+        g.rotation.z = 0.1;
+      } else if (spec.kind === 'giant_duck_float') {
+        floatingProps.push({ group: g, baseY: spec.position[1], phase: spec.rotationY * 3 });
+      } else if (spec.kind === 'candy_lighthouse') {
+        // Subtle rotating warm golden beacon sweep rings around the GLB lantern chamber
+        const beacon = new THREE.Group();
+        beacon.position.y = 7.75;
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0.42,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        for (const side of [-1, 1]) {
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(1.1, 4.6, 12, 1, true), beamMat);
+          cone.rotation.z = side * (Math.PI / 2);
+          cone.position.x = side * 2.6;
+          beacon.add(cone);
+        }
+        beaconHeads.push(beacon);
+        g.add(beacon);
+      }
     }
-    const spiresMesh = new THREE.Mesh(mergeGeometries(spireGeos, false)!, iceMat);
-    spireGeos.forEach((x) => x.dispose());
-    spiresMesh.castShadow = true;
-    const baseSnow = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 10), snowMat);
-    baseSnow.scale.set(1.4, 0.46, 1.15);
-    baseSnow.position.y = 0.08;
-    // Deep submerged crystal root beneath waterline so shore crystals glow nicely through refracted water!
-    const underwaterRoot = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.95, 0.52, 2.4, 8),
-      createCrystalIceMaterial(0x0ea5e9, { opacity: 0.95 })
-    );
-    underwaterRoot.position.y = -1.25;
-    g.add(spiresMesh, baseSnow, underwaterRoot);
-  } else if (spec.kind === 'polar_snowman') {
-    const snowMat = createSoftVinylMaterial(0xf8feff, { roughness: 0.32, clearcoat: 0.45 });
-    const scarfMat = createSoftVinylMaterial(spec.colorHex ?? 0xff476f, { roughness: 0.28, clearcoat: 0.85 });
-    const hatMat = createSoftVinylMaterial(0x1e293b, { roughness: 0.2, clearcoat: 0.9 });
-    const noseMat = createSoftVinylMaterial(0xff7b00, { roughness: 0.18, clearcoat: 0.95 });
-
-    const bot = new THREE.Mesh(new THREE.SphereGeometry(1.15, 16, 14), snowMat);
-    bot.position.y = 1.0;
-    bot.castShadow = true;
-    const mid = new THREE.Mesh(new THREE.SphereGeometry(0.84, 16, 14), snowMat);
-    mid.position.y = 2.38;
-    mid.castShadow = true;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 14), snowMat);
-    head.position.y = 3.45;
-    head.castShadow = true;
-
-    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.16, 10, 20), scarfMat);
-    scarf.rotation.x = Math.PI / 2;
-    scarf.position.y = 2.98;
-    const carrot = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.52, 8), noseMat);
-    carrot.rotation.x = Math.PI / 2;
-    carrot.position.set(0, 3.44, 0.68);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.12, 16), hatMat);
-    brim.position.y = 3.96;
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.52, 0.72, 16), hatMat);
-    crown.position.y = 4.35;
-    const ribbon = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.08, 8, 16), scarfMat);
-    ribbon.rotation.x = Math.PI / 2;
-    ribbon.position.y = 4.06;
-    g.add(bot, mid, head, scarf, carrot, brim, crown, ribbon);
-  } else if (spec.kind === 'giant_popsicle') {
-    const stick = new THREE.Mesh(
-      new THREE.BoxGeometry(0.58, 2.3, 0.26),
-      createSoftVinylMaterial(0xf3c28c, { roughness: 0.45 })
-    );
-    stick.position.y = 0.8;
-    const popBody = new THREE.Mesh(
-      new THREE.CapsuleGeometry(1.18, 2.45, 14, 20),
-      createCandyGummyMaterial(spec.colorHex ?? 0xff5c8a, { opacity: 0.9, emissiveIntensity: 0.2 })
-    );
-    popBody.scale.set(1.1, 1.0, 0.56);
-    popBody.position.y = 3.2;
-    popBody.castShadow = true;
-    const creamDip = new THREE.Mesh(
-      new THREE.SphereGeometry(1.2, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
-      createSoftVinylMaterial(0xfff9f0, { roughness: 0.2, clearcoat: 0.88 })
-    );
-    creamDip.scale.set(1.12, 0.9, 0.58);
-    creamDip.position.y = 4.22;
-    g.add(stick, popBody, creamDip);
-    g.rotation.z = 0.14;
-  } else if (spec.kind === 'gummy_fruit_cube') {
-    const iceBox = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2, 3.2, 3.2),
-      createCrystalIceMaterial(0xc8f4ff, { opacity: 0.46 })
-    );
-    iceBox.position.y = 1.6;
-    const fruit = new THREE.Mesh(
-      new THREE.SphereGeometry(1.08, 18, 14),
-      createCandyGummyMaterial(spec.colorHex ?? 0x38ef7d, { opacity: 0.92, emissiveIntensity: 0.22 })
-    );
-    fruit.position.y = 1.65;
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.46, 10, 8), createSoftVinylMaterial(0x22c55e));
-    leaf.scale.set(1.6, 0.35, 0.8);
-    leaf.position.set(0.36, 2.62, 0);
-    leaf.rotation.z = 0.4;
-    g.add(iceBox, fruit, leaf);
-  } else if (spec.kind === 'candy_lighthouse') {
-    const tower = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.15, 1.75, 7.6, 22),
-      createInflatableMaterial('#ff476f', '#ffffff', 1, 3)
-    );
-    tower.position.y = 3.8;
-    tower.castShadow = true;
-
-    const balcony = new THREE.Mesh(new THREE.TorusGeometry(1.38, 0.14, 10, 22), createToyMetalMaterial(0xfbbf24));
-    balcony.rotation.x = Math.PI / 2;
-    balcony.position.y = 7.45;
-
-    const lantern = new THREE.Group();
-    lantern.position.y = 8.15;
-    const glass = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.0, 1.0, 1.4, 18),
-      createCandyGummyMaterial(0xfef08a, { opacity: 0.88, emissiveIntensity: 0.72 })
-    );
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.42, 1.35, 18), createSoftVinylMaterial(0x0ea5e9));
-    roof.position.y = 1.3;
-    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), createToyMetalMaterial(0xfbbf24));
-    finial.position.y = 2.05;
-    lantern.add(glass, roof, finial);
-    beaconHeads.push(lantern);
-    g.add(tower, balcony, lantern);
-  } else if (spec.kind === 'polar_igloo') {
-    const snowMat = createSoftVinylMaterial(0xf7feff, { roughness: 0.36, clearcoat: 0.34 });
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(2.35, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.54),
-      snowMat
-    );
-    dome.castShadow = true;
-    const tunnel = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.94, 1.55, 14), snowMat);
-    tunnel.rotation.x = Math.PI / 2;
-    tunnel.position.set(0, 0.6, 2.05);
-    const warmDoor = new THREE.Mesh(
-      new THREE.CircleGeometry(0.64, 16),
-      new THREE.MeshBasicMaterial({ color: 0xffd166 })
-    );
-    warmDoor.position.set(0, 0.6, 2.84);
-    g.add(dome, tunnel, warmDoor);
-  } else if (spec.kind === 'beach_umbrella') {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 3.8, 10), createToyMetalMaterial(0xf1f5f9));
-    pole.position.y = 1.9;
-    const hexStr = '#' + (spec.colorHex ?? 0xff476f).toString(16).padStart(6, '0');
-    const canopy = new THREE.Mesh(
-      new THREE.ConeGeometry(2.35, 0.95, 12),
-      createInflatableMaterial(hexStr, '#ffffff', 4, 1)
-    );
-    canopy.position.y = 3.65;
-    canopy.castShadow = true;
-    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), createSoftVinylMaterial(0xffd13b));
-    knob.position.y = 4.2;
-    g.add(pole, canopy, knob);
-    g.rotation.z = 0.1;
-  } else if (spec.kind === 'giant_duck_float') {
-    const duckMat = createSoftVinylMaterial(0xffcf26, { roughness: 0.16, clearcoat: 0.96 });
-    const billMat = createSoftVinylMaterial(0xff6b35, { roughness: 0.14, clearcoat: 0.96 });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.56, 14, 24), duckMat);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.5;
-    ring.castShadow = true;
-    const neck = new THREE.Mesh(new THREE.SphereGeometry(0.68, 16, 14), duckMat);
-    neck.position.set(0, 1.38, -0.82);
-    const bill = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 10), billMat);
-    bill.scale.set(1.3, 0.55, 1.45);
-    bill.position.set(0, 1.24, -1.45);
-    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.85, 8), duckMat);
-    tail.rotation.x = 0.8;
-    tail.position.set(0, 0.95, 1.35);
-    const eyeGeos: THREE.BufferGeometry[] = [];
-    for (const side of [-1, 1]) {
-      const eg = new THREE.SphereGeometry(0.11, 8, 8);
-      eg.translate(side * 0.28, 1.52, -1.35);
-      eyeGeos.push(eg);
-    }
-    const eyes = new THREE.Mesh(mergeGeometries(eyeGeos, false)!, new THREE.MeshBasicMaterial({ color: 0x0f172a }));
-    eyeGeos.forEach((e) => e.dispose());
-    g.add(ring, neck, bill, tail, eyes);
-    floatingProps.push({ group: g, baseY: spec.position[1], phase: spec.rotationY * 3 });
   }
 
   g.position.set(...spec.position);
@@ -696,78 +566,51 @@ function buildScenicProp(
   return g;
 }
 
-function buildCheeringSpectator(colorHex: number): THREE.Group {
-  const g = new THREE.Group();
-  const bodyMat = createSoftVinylMaterial(colorHex);
-  const bellyMat = createSoftVinylMaterial(0xffffff);
-
-  const bodyParts: THREE.BufferGeometry[] = [];
-  const torso = new THREE.CapsuleGeometry(0.36, 0.45, 8, 12);
-  torso.translate(0, 0.55, 0);
-  bodyParts.push(torso);
-  const eyeParts: THREE.BufferGeometry[] = [];
-  for (const side of [-1, 1]) {
-    const wg = new THREE.CapsuleGeometry(0.08, 0.26, 6, 8);
-    wg.rotateZ(side * -0.95);
-    wg.translate(side * 0.4, 0.72, 0);
-    bodyParts.push(wg);
-
-    const eg = new THREE.SphereGeometry(0.06, 6, 6);
-    eg.translate(side * 0.13, 0.92, 0.28);
-    eyeParts.push(eg);
-  }
-  const body = new THREE.Mesh(mergeGeometries(bodyParts, false)!, bodyMat);
-  bodyParts.forEach((x) => x.dispose());
-  const eyes = new THREE.Mesh(mergeGeometries(eyeParts, false)!, new THREE.MeshBasicMaterial({ color: 0x0f172a }));
-  eyeParts.forEach((x) => x.dispose());
-
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.27, 10, 8), bellyMat);
-  belly.scale.set(0.92, 1.15, 0.6);
-  belly.position.set(0, 0.5, 0.16);
-  const beak = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), createSoftVinylMaterial(0xff8a2b));
-  beak.scale.set(1.2, 0.6, 1.4);
-  beak.position.set(0, 0.85, 0.34);
-
-  g.add(body, belly, beak, eyes);
-  return g;
-}
-
 export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition): CourseSceneryController {
   const root = new THREE.Group();
   scene.add(root);
 
+  const slotHandles: ModelSlotHandle[] = [];
   const samples = level.spline.samples;
   const glacierMat = createSculptedGlacierMaterial();
   const pond = level.startPond;
 
-  // 1. Deep Polar Seafloor & Sculpted Turquoise Lagoon Basin Beds (ensures clean Beer-Lambert optical water depth!)
-  const abyssGeo = new THREE.PlaneGeometry(840, 840);
+  // 1. Deep Polar Seafloor & Sculpted Turquoise Lagoon Basin Beds (covers expanded ~1,260m grand course!)
+  const abyssGeo = new THREE.PlaneGeometry(1080, 1080);
   abyssGeo.rotateX(-Math.PI / 2);
   const abyssMesh = new THREE.Mesh(abyssGeo, new THREE.MeshBasicMaterial({ color: 0x022b6b }));
-  abyssMesh.position.set(78, -22.0, -148);
+  abyssMesh.position.set(52, -22.0, -188);
   root.add(abyssMesh);
 
-  // Sunlit shallow glacial-lagoon seabed bowls under Starting Round Pond & Crystal Lake -> luminous aqua depth!
+  // Sunlit shallow glacial-lagoon seabed bowls under Starting Round Pond, Crystal Lake & Act 3 Coastal Lagoon!
   const pondBedGeo = new THREE.CylinderGeometry(pond.radius * 0.86, pond.radius * 1.15, 3.0, 32);
   const pondBedMat = new THREE.MeshBasicMaterial({ color: 0x0a7cc4 });
   const pondBed = new THREE.Mesh(pondBedGeo, pondBedMat);
   pondBed.position.set(pond.center[0], -7.4, pond.center[2]);
   root.add(pondBed);
 
-  const lakeCenter = level.spline.project(164, -210).sample;
+  const lakeCenter = level.spline.project(186, -244).sample;
   const lakeBed = new THREE.Mesh(
-    new THREE.CylinderGeometry(31, 36, 3.0, 32),
+    new THREE.CylinderGeometry(32, 38, 3.0, 32),
     new THREE.MeshBasicMaterial({ color: 0x0768b0 })
   );
   lakeBed.position.set(lakeCenter.x, -9.8, lakeCenter.z);
   root.add(lakeBed);
 
+  const lagoonCenter = level.spline.project(16, -246).sample;
+  const lagoonBed = new THREE.Mesh(
+    new THREE.CylinderGeometry(22, 27, 3.0, 28),
+    new THREE.MeshBasicMaterial({ color: 0x0874bc })
+  );
+  lagoonBed.position.set(lagoonCenter.x, -8.8, lagoonCenter.z);
+  root.add(lagoonBed);
+
   // 2. Two-Pass Polaris-Inspired Depth-Refracting Gerstner Ocean Surface (y=-0.32 -> strictly below y=0 solid ice!)
   const oceanHandle = createWaterparkOceanMaterial();
-  const oceanGeo = new THREE.PlaneGeometry(760, 760, 176, 176);
+  const oceanGeo = new THREE.PlaneGeometry(940, 940, 184, 184);
   oceanGeo.rotateX(-Math.PI / 2);
   const oceanMesh = new THREE.Mesh(oceanGeo, oceanHandle.material);
-  oceanMesh.position.set(78, -0.32, -148);
+  oceanMesh.position.set(52, -0.32, -188);
   root.add(oceanMesh);
 
   // 3. Continuous Spline-Extruded Curved Ice Highway + Beveled Underwater Glacial Shoreline Ramps!
@@ -827,7 +670,6 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
   // 6. Batched Sculpted Polar Glacier Cliffs (85% submerged blue keels + flat snow tops matching props!)
   const cliffGeos: THREE.BufferGeometry[] = [];
   const cheeringSpectators: Array<{ group: THREE.Group; baseY: number; phase: number }> = [];
-  const spectatorColors = [0x264b8c, 0xff5c8a, 0x8ea7f2, 0xffcf26];
 
   // Hand-placed sunlit glacial terraces cleanly OUTSIDE the Starting Round Pond candy rail!
   const pondCliffs: Array<[number, number, number, number, number]> = [
@@ -843,6 +685,21 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
     cg.translate(cx, 0, cz);
     cliffGeos.push(cg);
   }
+
+  // Dedicated glacier pedestal terraces under every elevated course scenic prop (zero floating popsicles/umbrellas/igloos!)
+  const pondCliffCenters = pondCliffs.map(([cx, , cz]) => [cx, cz] as const);
+  level.scenicProps.forEach((prop, idx) => {
+    if (prop.position[1] <= 1.0 || prop.id === 'ring_lighthouse') return;
+    // Skip pond/lobby props already planted on pondCliffs
+    if (pondCliffCenters.some(([cx, cz]) => Math.hypot(prop.position[0] - cx, prop.position[2] - cz) < 8.0)) return;
+    const pedR = prop.kind === 'polar_igloo' ? 5.4 : prop.kind === 'gummy_fruit_cube' ? 4.4 : 3.9;
+    const nearest = level.spline.project(prop.position[0], prop.position[2]);
+    const distToTrack = Math.hypot(prop.position[0] - nearest.sample.x, prop.position[2] - nearest.sample.z);
+    if (distToTrack < nearest.sample.halfWidth + pedR + 1.2) return;
+    const cg = buildSculptedCliffGeometry(pedR, prop.position[1] + 0.52, 211 + idx * 13);
+    cg.translate(prop.position[0], 0, prop.position[2]);
+    cliffGeos.push(cg);
+  });
 
   for (let i = 0; i < samples.length; i += 14) {
     const sp = samples[i];
@@ -863,19 +720,36 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
       const distToTrack = Math.hypot(cx - nearest.sample.x, cz - nearest.sample.z);
       if (distToTrack < nearest.sample.halfWidth + r * 1.25 + 3.2) continue;
 
+      // Guarantee clear open ocean water around every orca's launch & splash-down points!
+      const blocksOrca = level.orcas.some(
+        (o) =>
+          Math.hypot(cx - o.startPos[0], cz - o.startPos[2]) < r + 9.0 ||
+          Math.hypot(cx - o.endPos[0], cz - o.endPos[2]) < r + 9.0
+      );
+      if (blocksOrca) continue;
+
       const cliffGeo = buildSculptedCliffGeometry(r, h, i * 3 + (side > 0 ? 7 : 19));
       cliffGeo.translate(cx, sp.y, cz);
       cliffGeos.push(cliffGeo);
 
       if (i === 42 || i === 168 || i === 308 || i >= samples.length - 16) {
-        const spec = buildCheeringSpectator(spectatorColors[(i + (side > 0 ? 1 : 0)) % spectatorColors.length]);
+        // Reuse cached wildlife_penguin_walker GLB as cheering cliffside spectators (0 extra VRAM!)
+        const spec = new THREE.Group();
+        slotHandles.push(
+          modelAssets.mountIntoSlot(spec, 'wildlife_penguin_walker', {
+            yOffsetOverride: 0,
+            instanceScale: 1.05,
+            castShadow: false,
+          })
+        );
         const py = sp.y + h - 0.5;
         spec.position.set(
           sp.x + sp.nx * side * (distOut - r * 0.35),
           py,
           sp.z + sp.nz * side * (distOut - r * 0.35)
         );
-        spec.rotation.y = Math.atan2(sp.x - spec.position.x, sp.z - spec.position.z);
+        // wildlife_penguin_walker faces -Z -> aim -Z straight toward the track!
+        spec.rotation.y = Math.atan2(-(sp.x - spec.position.x), -(sp.z - spec.position.z));
         root.add(spec);
         cheeringSpectators.push({ group: spec, baseY: py, phase: i * 0.5 });
       }
@@ -891,17 +765,17 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
     root.add(m);
   }
 
-  // 7. 360° Panoramic Sculpted Polar Iceberg Mountain Horizon Ring
+  // 7. 360° Panoramic Sculpted Polar Iceberg Mountain Horizon Ring (expanded cleanly around ~1,260m course!)
   const peakGeos: THREE.BufferGeometry[] = [];
-  const centerX = 78;
-  const centerZ = -152;
-  for (let m = 0; m < 28; m++) {
-    const ang = (m / 28) * Math.PI * 2;
-    const dist = 252 + (m % 3) * 28;
+  const centerX = 52;
+  const centerZ = -188;
+  for (let m = 0; m < 32; m++) {
+    const ang = (m / 32) * Math.PI * 2;
+    const dist = 336 + (m % 3) * 32;
     const px = centerX + Math.cos(ang) * dist;
     const pz = centerZ + Math.sin(ang) * dist;
-    const mh = 34 + (m % 4) * 14;
-    const mr = 24 + (m % 3) * 8;
+    const mh = 40 + (m % 4) * 16;
+    const mr = 28 + (m % 3) * 9;
 
     const pGeo = buildSculptedPolarPeakGeometry(mr, mh, m * 5 + 11);
     pGeo.translate(px, 0, pz);
@@ -928,8 +802,8 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
     const s3 = Math.sin(attempt * 39.425 + 4.3) * 43758.5453;
     const r3 = s3 - Math.floor(s3);
 
-    const fx = -75 + r1 * 320;
-    const fz = 65 - r2 * 440;
+    const fx = -190 + r1 * 480;
+    const fz = 85 - r2 * 560;
     const scale = 1.6 + Math.pow(r3, 1.6) * 4.6;
 
     // Exclude Starting Pond & entire course corridor generously!
@@ -949,11 +823,12 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
   floeMesh.frustumCulled = false;
   root.add(floeMesh);
 
-  // 9. Authentic Polar Candy Waterpark Scenic Props
+  // 9. Authentic Polar Candy Waterpark Static Scenic Props (dynamic rubber ducks live in ObstacleFactory!)
   const beaconHeads: THREE.Group[] = [];
   const floatingProps: Array<{ group: THREE.Group; baseY: number; phase: number; gentle?: boolean }> = [];
   for (const prop of level.scenicProps) {
-    root.add(buildScenicProp(prop, beaconHeads, floatingProps));
+    if (prop.kind === 'giant_duck_float') continue;
+    root.add(buildScenicProp(prop, beaconHeads, floatingProps, slotHandles));
   }
 
   // 10. Grand START & FINISH Inflatable Arches + Checkered Finish Line
@@ -991,9 +866,9 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
   const snowGeo = new THREE.BufferGeometry();
   const snowPos = new Float32Array(snowCount * 3);
   for (let i = 0; i < snowCount; i++) {
-    snowPos[i * 3] = -60 + Math.random() * 280;
-    snowPos[i * 3 + 1] = Math.random() * 30;
-    snowPos[i * 3 + 2] = 45 - Math.random() * 390;
+    snowPos[i * 3] = -150 + Math.random() * 410;
+    snowPos[i * 3 + 1] = Math.random() * 32;
+    snowPos[i * 3 + 2] = 55 - Math.random() * 490;
   }
   snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
   const snowMatPts = new THREE.PointsMaterial({
@@ -1040,15 +915,16 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
       for (let i = 0; i < snowCount; i++) {
         let y = attr.getY(i) - dt * (1.5 + (i % 4) * 0.35);
         let x = attr.getX(i) + Math.sin(time * 0.8 + i) * dt * 0.6;
-        if (y < -1) y = 29;
-        if (x > 220) x = -60;
-        if (x < -60) x = 220;
+        if (y < -1) y = 31;
+        if (x > 260) x = -150;
+        if (x < -150) x = 260;
         attr.setY(i, y);
         attr.setX(i, x);
       }
       attr.needsUpdate = true;
     },
     dispose() {
+      for (const h of slotHandles) h.cancel();
       scene.remove(root);
       snowGeo.dispose();
       snowMatPts.dispose();

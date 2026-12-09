@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DynamicObstacleState, PoopSimState } from '../../types/game';
+import { MODEL_MANIFEST, WILDLIFE_TO_MODEL_ID } from '../assets/ModelManifest';
+import { createCandyFallbackProxy, modelAssets, ModelSlotHandle } from '../assets/ModelAssetManager';
 import { sampleWallFrame } from '../level/CoursePerimeter';
 import { CourseSpline } from '../level/CourseSpline';
 import {
-  BuoyMineSpec,
   CheckpointSpec,
   IcebergSpec,
   LevelDefinition,
   PolarWildlifeKind,
   SpikeStripSpec,
-  SweeperSpec,
 } from '../level/LevelTypes';
+import { buildSculptedIcebergGeometry, buildWaterlineBrashIceGeometry } from './GlacierSculptor';
 import {
   createArchBannerTexture,
   createCandyGummyMaterial,
   createCrystalIceMaterial,
-  createInflatableMaterial,
   createPlasmaShaderMaterial,
   createSculptedGlacierMaterial,
   createSoftVinylMaterial,
@@ -24,11 +24,9 @@ import {
   disposeObject3DResources,
   getZzzBubbleTexture,
 } from './MaterialLibrary';
-import { buildSculptedIcebergGeometry, buildWaterlineBrashIceGeometry } from './GlacierSculptor';
 
 export interface ObstacleVisualController {
   root: THREE.Group;
-  setTransmissiveVisible: (visible: boolean) => void;
   update: (time: number, obstacles: DynamicObstacleState[], poops?: PoopSimState[]) => void;
   dispose: () => void;
 }
@@ -49,69 +47,9 @@ function buildCrystalIceberg(spec: IcebergSpec, sharedGlacierMat: THREE.Material
   return g;
 }
 
-function buildCandyBuoyMine(spec: BuoyMineSpec): THREE.Group {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.SphereGeometry(spec.radius * 0.88, 24, 18),
-    createSoftVinylMaterial(spec.colorHex, { roughness: 0.14, clearcoat: 0.96 })
-  );
-  body.castShadow = true;
-  body.receiveShadow = true;
-
-  const skirt = new THREE.Mesh(
-    new THREE.CylinderGeometry(spec.radius * 0.94, spec.radius * 1.0, 0.34, 24),
-    createSoftVinylMaterial(0x34d399, { roughness: 0.18, clearcoat: 0.9 })
-  );
-  skirt.position.y = -0.24;
-
-  const brassMat = createToyMetalMaterial(0xfbbf24);
-  const rivetRing = new THREE.Mesh(new THREE.TorusGeometry(spec.radius * 0.9, 0.055, 8, 24), brassMat);
-  rivetRing.rotation.x = Math.PI / 2;
-  rivetRing.position.y = -0.06;
-
-  const spikeMat = createSoftVinylMaterial(0xffffff, { roughness: 0.12, clearcoat: 0.96 });
-  const spikeDirs = [
-    [0, 1.0, 0],
-    [0.88, 0.38, 0],
-    [-0.88, 0.38, 0],
-    [0, 0.38, 0.88],
-    [0, 0.38, -0.88],
-    [0.64, 0.42, 0.64],
-    [-0.64, 0.42, -0.64],
-    [0.64, 0.42, -0.64],
-    [-0.64, 0.42, 0.64],
-  ];
-  const spikeGeos: THREE.BufferGeometry[] = [];
-  const upVec = new THREE.Vector3(0, 1, 0);
-  const tmpQuat = new THREE.Quaternion();
-  const tmpMat = new THREE.Matrix4();
-  for (const [dx, dy, dz] of spikeDirs) {
-    const v = new THREE.Vector3(dx, dy, dz).normalize();
-    const sg = new THREE.ConeGeometry(0.24, 0.52, 10);
-    tmpQuat.setFromUnitVectors(upVec, v);
-    tmpMat.compose(v.clone().multiplyScalar(spec.radius * 0.95), tmpQuat, new THREE.Vector3(1, 1, 1));
-    sg.applyMatrix4(tmpMat);
-    spikeGeos.push(sg);
-  }
-  const mergedSpikes = mergeGeometries(spikeGeos, false)!;
-  spikeGeos.forEach((sg) => sg.dispose());
-  const spikesMesh = new THREE.Mesh(mergedSpikes, spikeMat);
-  spikesMesh.castShadow = true;
-
-  // Submerged buoyant anchor base under water mine so it refracts visibly beneath the turquoise surface!
-  const anchorKeel = new THREE.Mesh(
-    new THREE.CylinderGeometry(spec.radius * 0.85, spec.radius * 0.42, 1.1, 18),
-    createSoftVinylMaterial(0x0f766e, { roughness: 0.25, clearcoat: 0.7 })
-  );
-  anchorKeel.position.y = -0.82;
-
-  g.add(body, skirt, rivetRing, spikesMesh, anchorKeel);
-  return g;
-}
-
 /**
- * Helper to extrude a closed 2D cross-section profile [(inwardDepth, yOffset), ...] smoothly
- * along the course spline wall [startS, endS] with tapered mitered end-caps & zero curve clipping!
+ * Extrudes a closed 2D cross-section profile [(inwardDepth, yOffset), ...] smoothly
+ * along the course spline wall [startS, endS] with watertight mitered end-caps & zero curve clipping!
  */
 function extrudeCurvedWallProfile(
   spline: CourseSpline,
@@ -119,8 +57,7 @@ function extrudeCurvedWallProfile(
   endS: number,
   side: -1 | 1,
   ringSamples: number,
-  profileAt: (depthIn: number, yBase: number) => Array<[number, number]>,
-  widthScale = 1.0
+  profileAt: (yBase: number, s: number, endTaper: number) => Array<[number, number]>
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
@@ -132,11 +69,9 @@ function extrudeCurvedWallProfile(
     const s = startS + spanLen * u;
     const f = sampleWallFrame(spline, s, side);
     const distFromEnd = Math.min(s - startS, endS - s);
-    // Smooth mitered end-ramp over 1.35m so bumper tapers organically into the curb with zero sharp stubs!
-    const endTaper = Math.min(1, Math.max(0.22, distFromEnd / 1.35));
-    const isNarrow = f.halfWidth <= 4.6;
-    const baseDepth = (isNarrow ? 0.54 : 0.88) * widthScale * endTaper;
-    const prof = profileAt(baseDepth, f.y);
+    const endTaper = Math.min(1, Math.max(0.0, distFromEnd / 1.4));
+    const smoothTaper = endTaper * endTaper * (3 - 2 * endTaper);
+    const prof = profileAt(f.y, s, smoothTaper);
 
     const ring: Array<[number, number, number]> = [];
     for (const [dIn, yVal] of prof) {
@@ -153,7 +88,6 @@ function extrudeCurvedWallProfile(
     }
   }
 
-  // Verified outward-facing normals on BOTH left (-1) and right (+1) curved inner-wall barriers!
   const flip = side === -1;
   for (let i = 0; i < rings.length - 1; i++) {
     const r0 = i * profCount;
@@ -172,7 +106,6 @@ function extrudeCurvedWallProfile(
     }
   }
 
-  // Watertight start & end caps
   const pushCap = (ringIdx: number, reverseCap: boolean) => {
     const base = ringIdx * profCount;
     for (let k = 1; k < profCount - 1; k++) {
@@ -194,34 +127,37 @@ function extrudeCurvedWallProfile(
 }
 
 /**
- * Batches ALL spline-curved inner-wall spike barriers across the entire 960m course into just 3 draw calls!
- * Directly inspired by Fart Together's chunky purple-on-lime inner-wall spike blocks:
- * - Mounted flush along the INNER vertical face of the curb/rail (NOT a pipe wrapping over the rail!)
- * - Curves continuously along bends, hairpins, funnels, and steep ramps with ZERO straight-bar clipping!
- * - Studded with 2 staggered rows of LARGE bright-white cartoon conical spikes for instant long-range readability!
+ * Batches ALL Candy-Fused Thorny Guardrail Spikes across the entire course into just 3 draw calls!
+ * Seamlessly fused DIRECTLY onto the pink-white candy-cane guardrail tube (center dIn = -0.72, y = +0.86, r = 0.48):
+ * - Coaxial glossy Strawberry-Ruby Candy Sheath swells organically out of the candy rail (zero gap, harmonious palette!)
+ * - Crisp Frosted Sugar-Cream Collar Rings mark the transitions & candy joints seamlessly
+ * - 3 staggered rows of gleaming Frost-White Candy Thorns erupt directly OUT OF the candy rail toward the track!
  */
 function buildBatchedCurvedWallSpikes(specs: SpikeStripSpec[], spline: CourseSpline): THREE.Group {
   const g = new THREE.Group();
   if (specs.length === 0) return g;
 
-  const bodyMat = createSoftVinylMaterial(0xc026d3, {
+  // Harmonized Strawberry-Ruby Candy Glaze (rich vibrant danger sibling of the #ff5c8a pink-white candy cane rail!)
+  const sheathMat = createSoftVinylMaterial(0xff295c, {
     roughness: 0.14,
     clearcoat: 0.98,
-    rimStrength: 0.34,
+    rimStrength: 0.36,
   });
-  const baseTrimMat = createSoftVinylMaterial(0x4ade80, {
-    roughness: 0.16,
-    clearcoat: 0.94,
+  // Crisp glossy sugar-frosting collar trim blending seamlessly with the white candy-cane stripes
+  const collarMat = createSoftVinylMaterial(0xfff5f8, {
+    roughness: 0.12,
+    clearcoat: 0.96,
   });
+  // Gleaming porcelain-white candy thorn spikes sprouting directly from the rail
   const spikeMat = createSoftVinylMaterial(0xffffff, {
     roughness: 0.08,
     clearcoat: 1.0,
-    emissive: 0x38bdf8,
-    emissiveIntensity: 0.06,
+    emissive: 0xffe4ec,
+    emissiveIntensity: 0.08,
   });
 
-  const trimGeos: THREE.BufferGeometry[] = [];
-  const bumperGeos: THREE.BufferGeometry[] = [];
+  const sheathGeos: THREE.BufferGeometry[] = [];
+  const collarGeos: THREE.BufferGeometry[] = [];
   const spikeGeos: THREE.BufferGeometry[] = [];
 
   const upVec = new THREE.Vector3(0, 1, 0);
@@ -229,118 +165,137 @@ function buildBatchedCurvedWallSpikes(specs: SpikeStripSpec[], spline: CourseSpl
   const tmpMat = new THREE.Matrix4();
   const oneScale = new THREE.Vector3(1, 1, 1);
 
+  const RAIL_D_IN = -0.72; // Exact coaxial center of the CourseScenery candy-cane guardrail tube!
+  const RAIL_Y = 0.86;
+  const RAIL_BASE_R = 0.48;
+  const RAD_SEGS = 12;
+
   for (const spec of specs) {
     const spanLen = Math.max(3.0, spec.endS - spec.startS);
-    const ringSamples = Math.max(8, Math.ceil(spanLen / 1.05));
+    const ringSamples = Math.max(10, Math.ceil(spanLen / 1.0));
 
-    // 1. Vibrant lime-mint candy base molding hugging the water/ice surface right underneath the purple bumper!
-    trimGeos.push(
+    // 1. Coaxial Candy-Ruby Thorny Sheath seamlessly swelling out of the pink-white candy-cane rail!
+    sheathGeos.push(
       extrudeCurvedWallProfile(
         spline,
         spec.startS,
         spec.endS,
         spec.side,
         ringSamples,
-        (d, y) => [
-          [0.02, y - 0.16],
-          [d + 0.14, y - 0.16],
-          [d + 0.16, y + 0.12],
-          [d * 0.94, y + 0.22],
-          [0.02, y + 0.22],
-        ],
-        1.0
+        (y, s, taper) => {
+          const pts: Array<[number, number]> = [];
+          const swell = 0.02 + 0.1 * taper;
+          const rib = Math.sin(s * 2.1) * 0.022 * taper;
+          for (let k = 0; k < RAD_SEGS; k++) {
+            // CCW angle around rail centerline in (dIn, y) plane: 0 = inward (+dIn), PI/2 = top (+y)
+            const ang = (k / RAD_SEGS) * Math.PI * 2;
+            const cosA = Math.cos(ang);
+            const sinA = Math.sin(ang);
+            // Slightly fuller organic candy cushion on the inner track-facing arc where thorns erupt
+            const inwardBias = Math.max(0, cosA) * 0.09 * taper;
+            const r = RAIL_BASE_R + swell + rib + inwardBias;
+            pts.push([RAIL_D_IN + cosA * r, y + RAIL_Y + sinA * r]);
+          }
+          return pts;
+        }
       )
     );
 
-    // 2. Chunky glossy magenta-purple beveled bumper block flush against the inner curb face (clear of top rail!)
-    bumperGeos.push(
-      extrudeCurvedWallProfile(
-        spline,
-        spec.startS,
-        spec.endS,
-        spec.side,
-        ringSamples,
-        (d, y) => [
-          [0.02, y + 0.18],
-          [d, y + 0.2],
-          [d * 0.96, y + 0.78],
-          [d * 0.52, y + 1.12],
-          [0.02, y + 1.12],
-        ],
-        1.0
-      )
-    );
-
-    // 3. Two staggered rows of LARGE bright-white cartoon conical spikes following the exact spline curve!
-    const usableStart = spec.startS + 1.05;
-    const usableEnd = spec.endS - 1.05;
-    const usableSpan = Math.max(1.2, usableEnd - usableStart);
-    const spacing = 1.32;
-    const lowerCount = Math.max(3, Math.floor(usableSpan / spacing) + 1);
-
-    for (let i = 0; i < lowerCount; i++) {
-      const u = lowerCount === 1 ? 0.5 : i / (lowerCount - 1);
-      const s = usableStart + usableSpan * u;
-      const f = sampleWallFrame(spline, s, spec.side);
-      const isNarrow = f.halfWidth <= 4.6;
-      const dIn = isNarrow ? 0.5 : 0.82;
-      const coneR = isNarrow ? 0.21 : 0.28;
-      const coneH = isNarrow ? 0.52 : 0.78;
-
-      const dir = new THREE.Vector3(f.inX, 0.06, f.inZ).normalize();
-      const pos = new THREE.Vector3(
-        f.x + f.inX * (dIn + coneH * 0.42),
-        f.y + 0.44,
-        f.z + f.inZ * (dIn + coneH * 0.42)
+    // 2. Frosted Sugar-Cream Collar Rings framing start, end & candy joints cleanly onto the rail!
+    const collarStations: number[] = [spec.startS + 0.75, spec.endS - 0.75];
+    for (let cs = spec.startS + 6.5; cs < spec.endS - 4.0; cs += 6.5) {
+      collarStations.push(cs);
+    }
+    for (const cs of collarStations) {
+      const f = sampleWallFrame(spline, cs, spec.side);
+      // Tangent along rail direction for coaxial torus orientation
+      const fNext = sampleWallFrame(spline, Math.min(spline.totalLength, cs + 0.6), spec.side);
+      const tDir = new THREE.Vector3(
+        fNext.x + fNext.outX * 0.72 - (f.x + f.outX * 0.72),
+        fNext.y - f.y,
+        fNext.z + fNext.outZ * 0.72 - (f.z + f.outZ * 0.72)
+      ).normalize();
+      const ringGeo = new THREE.TorusGeometry(RAIL_BASE_R + 0.11, 0.095, 8, 16);
+      // Torus default normal is +Z; align +Z with rail tangent!
+      tmpQuat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tDir);
+      tmpMat.compose(
+        new THREE.Vector3(f.x + f.outX * 0.72, f.y + RAIL_Y, f.z + f.outZ * 0.72),
+        tmpQuat,
+        oneScale
       );
-      const cone = new THREE.ConeGeometry(coneR, coneH, 10);
-      tmpQuat.setFromUnitVectors(upVec, dir);
-      tmpMat.compose(pos, tmpQuat, oneScale);
-      cone.applyMatrix4(tmpMat);
-      spikeGeos.push(cone);
+      ringGeo.applyMatrix4(tmpMat);
+      collarGeos.push(ringGeo);
     }
 
-    const upperCount = Math.max(2, lowerCount - 1);
-    for (let i = 0; i < upperCount; i++) {
-      const u = (i + 0.5) / Math.max(1, lowerCount - 1);
-      const s = usableStart + usableSpan * u;
-      const f = sampleWallFrame(spline, s, spec.side);
-      const isNarrow = f.halfWidth <= 4.6;
-      const dIn = isNarrow ? 0.36 : 0.6;
-      const coneR = isNarrow ? 0.19 : 0.25;
-      const coneH = isNarrow ? 0.46 : 0.68;
+    // 3. Gleaming Frost-White Candy Thorns sprouting directly OUT OF the candy guardrail surface!
+    const usableStart = spec.startS + 1.1;
+    const usableEnd = spec.endS - 1.1;
+    const usableSpan = Math.max(1.2, usableEnd - usableStart);
+    const spacing = 1.25;
+    const count = Math.max(3, Math.floor(usableSpan / spacing) + 1);
 
-      const dir = new THREE.Vector3(f.inX * 0.76, 0.65, f.inZ * 0.76).normalize();
-      const pos = new THREE.Vector3(
-        f.x + f.inX * (dIn + coneH * 0.26),
-        f.y + 0.94 + coneH * 0.18,
-        f.z + f.inZ * (dIn + coneH * 0.26)
-      );
+    const addThornOnRail = (
+      f: ReturnType<typeof sampleWallFrame>,
+      angRad: number,
+      coneR: number,
+      coneH: number
+    ) => {
+      const cosA = Math.cos(angRad);
+      const sinA = Math.sin(angRad);
+      const dir = new THREE.Vector3(f.inX * cosA, sinA, f.inZ * cosA).normalize();
+      // Base embedded cleanly inside the ruby candy rail sheath (radius ~0.55), tip jutting boldly inward!
+      const embedR = RAIL_BASE_R + 0.08 + coneH * 0.44;
+      const dIn = RAIL_D_IN + cosA * embedR;
+      const yPos = f.y + RAIL_Y + sinA * embedR;
+      const pos = new THREE.Vector3(f.x + f.inX * dIn, yPos, f.z + f.inZ * dIn);
       const cone = new THREE.ConeGeometry(coneR, coneH, 10);
       tmpQuat.setFromUnitVectors(upVec, dir);
       tmpMat.compose(pos, tmpQuat, oneScale);
       cone.applyMatrix4(tmpMat);
       spikeGeos.push(cone);
+    };
+
+    for (let i = 0; i < count; i++) {
+      const u = count === 1 ? 0.5 : i / (count - 1);
+      const s = usableStart + usableSpan * u;
+      const f = sampleWallFrame(spline, s, spec.side);
+      const isNarrow = f.halfWidth <= 4.6;
+      // Row A: Bold horizontal-inward thorns pointing straight at the ice edge!
+      addThornOnRail(f, -0.14, isNarrow ? 0.2 : 0.25, isNarrow ? 0.62 : 0.84);
+      // Row C (every other station): Dorsal crown thorns sprouting right off the top of the candy rail!
+      if (i % 2 === 0) {
+        addThornOnRail(f, 1.12, isNarrow ? 0.17 : 0.2, isNarrow ? 0.48 : 0.6);
+      }
+    }
+
+    const midCount = Math.max(2, count - 1);
+    for (let i = 0; i < midCount; i++) {
+      const u = (i + 0.5) / Math.max(1, count - 1);
+      const s = usableStart + usableSpan * u;
+      const f = sampleWallFrame(spline, s, spec.side);
+      const isNarrow = f.halfWidth <= 4.6;
+      // Row B (staggered): Up-inward diagonal candy thorns!
+      addThornOnRail(f, 0.48, isNarrow ? 0.19 : 0.23, isNarrow ? 0.56 : 0.74);
     }
   }
 
-  const mergedTrim = mergeGeometries(trimGeos, false)!;
-  trimGeos.forEach((x) => x.dispose());
-  const trimMesh = new THREE.Mesh(mergedTrim, baseTrimMat);
-  trimMesh.receiveShadow = true;
+  const mergedSheath = mergeGeometries(sheathGeos, false)!;
+  sheathGeos.forEach((x) => x.dispose());
+  const sheathMesh = new THREE.Mesh(mergedSheath, sheathMat);
+  sheathMesh.castShadow = true;
+  sheathMesh.receiveShadow = true;
 
-  const mergedBumpers = mergeGeometries(bumperGeos, false)!;
-  bumperGeos.forEach((x) => x.dispose());
-  const bumperMesh = new THREE.Mesh(mergedBumpers, bodyMat);
-  bumperMesh.castShadow = true;
-  bumperMesh.receiveShadow = true;
+  const mergedCollars = mergeGeometries(collarGeos, false)!;
+  collarGeos.forEach((x) => x.dispose());
+  const collarsMesh = new THREE.Mesh(mergedCollars, collarMat);
+  collarsMesh.castShadow = true;
 
   const mergedSpikes = mergeGeometries(spikeGeos, false)!;
   spikeGeos.forEach((x) => x.dispose());
   const spikesMesh = new THREE.Mesh(mergedSpikes, spikeMat);
   spikesMesh.castShadow = true;
 
-  g.add(trimMesh, bumperMesh, spikesMesh);
+  g.add(sheathMesh, collarsMesh, spikesMesh);
   return g;
 }
 
@@ -391,7 +346,6 @@ function buildCheckpointGate(spec: CheckpointSpec): {
   beaconR.position.set(postX, 8.2, 0);
   g.add(beaconL, beaconR);
 
-  // Subtle glowing floor ribbon across the track marking the checkpoint line
   const line = new THREE.Mesh(
     new THREE.PlaneGeometry(postX * 2, 1.1),
     new THREE.MeshBasicMaterial({
@@ -411,414 +365,22 @@ function buildCheckpointGate(spec: CheckpointSpec): {
   return { group: g, beaconL, beaconR, plasmaMat };
 }
 
-function buildCandySweeper(spec: SweeperSpec): THREE.Group {
-  const g = new THREE.Group();
-  const brassMat = createToyMetalMaterial(0xfbbf24);
-
-  const hub = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.12, 1.28, 1.55, 22),
-    createSoftVinylMaterial(0x0ea5e9, { roughness: 0.16, clearcoat: 0.94 })
-  );
-  hub.castShadow = true;
-
-  const hubBand = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.1, 10, 24), brassMat);
-  hubBand.rotation.x = Math.PI / 2;
-  hubBand.position.y = 0.55;
-
-  const cap = new THREE.Mesh(
-    new THREE.SphereGeometry(1.06, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
-    createInflatableMaterial('#ff476f', '#ffffff', 4, 1)
-  );
-  cap.position.y = 0.78;
-
-  const beacon = new THREE.Mesh(
-    new THREE.SphereGeometry(0.35, 14, 12),
-    createCandyGummyMaterial(0xffd13b, { opacity: 0.96, emissiveIntensity: 0.6 })
-  );
-  beacon.position.y = 1.88;
-
-  g.add(hub, hubBand, cap, beacon);
-
-  const armMatRed = createInflatableMaterial('#ff476f', '#ffffff', 4, 1);
-  const armMatYellow = createInflatableMaterial('#ffbe0b', '#ffffff', 4, 1);
-  const bumperMat = createSoftVinylMaterial(0x38bdf8, { roughness: 0.14, clearcoat: 0.96 });
-
-  for (let a = 0; a < 4; a++) {
-    const armGroup = new THREE.Group();
-    armGroup.rotation.y = (a * Math.PI) / 2;
-
-    const arm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.48, Math.max(0.6, spec.armLength - 0.8), 12, 18),
-      a % 2 === 0 ? armMatRed : armMatYellow
-    );
-    arm.rotation.z = Math.PI / 2;
-    arm.position.x = spec.armLength * 0.52;
-    arm.castShadow = true;
-
-    const ribGeos: THREE.BufferGeometry[] = [];
-    for (let r = 2.0; r < spec.armLength - 0.6; r += 1.55) {
-      const rg = new THREE.TorusGeometry(0.5, 0.08, 8, 16);
-      rg.rotateY(Math.PI / 2);
-      rg.translate(r, 0, 0);
-      ribGeos.push(rg);
-    }
-    if (ribGeos.length > 0) {
-      const mergedRibs = mergeGeometries(ribGeos, false)!;
-      ribGeos.forEach((rg) => rg.dispose());
-      armGroup.add(new THREE.Mesh(mergedRibs, createSoftVinylMaterial(0xffffff)));
-    }
-
-    const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.68, 14, 12), bumperMat);
-    tipBall.position.x = spec.armLength + 0.16;
-
-    armGroup.add(arm, tipBall);
-    g.add(armGroup);
-  }
-
-  return g;
-}
-
-function buildSoftVinylWalrus(sleeping = true): { group: THREE.Group; zzzSprite: THREE.Sprite | null } {
-  const g = new THREE.Group();
-  const skinMat = createSoftVinylMaterial(0xb46b42, { roughness: 0.26, clearcoat: 0.78 });
-  const bellyMat = createSoftVinylMaterial(0xf2c6a0, { roughness: 0.3, clearcoat: 0.7 });
-  const tuskMat = createSoftVinylMaterial(0xfffbeb, { roughness: 0.12, clearcoat: 0.96 });
-
-  // Slightly trimmer chubby walrus proportions (matching 1.48 collider radius) so players glide cleanly INSIDE herds!
-  const body = new THREE.Mesh(new THREE.SphereGeometry(1.26, 22, 16), skinMat);
-  body.scale.set(1.22, 0.84, 1.15);
-  body.castShadow = true;
-  body.receiveShadow = true;
-
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(1.0, 16, 14), bellyMat);
-  belly.scale.set(1.08, 0.6, 0.98);
-  belly.position.set(0, -0.18, 0.3);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.68, 18, 16), skinMat);
-  head.position.set(0, 0.56, 0.96);
-  head.castShadow = true;
-
-  const blushMat = createSoftVinylMaterial(0xff7aa2);
-  for (const side of [-1, 1]) {
-    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 12), bellyMat);
-    pad.position.set(side * 0.22, 0.38, 1.48);
-    const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.58, 10), tuskMat);
-    tusk.rotation.x = Math.PI - 0.14;
-    tusk.position.set(side * 0.21, 0.08, 1.52);
-
-    const eyelid = new THREE.Mesh(
-      new THREE.TorusGeometry(0.105, 0.028, 6, 12, Math.PI),
-      createSoftVinylMaterial(0x271911)
-    );
-    eyelid.rotation.z = Math.PI;
-    eyelid.position.set(side * 0.24, 0.72, 1.54);
-
-    const blush = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), blushMat);
-    blush.scale.set(1.2, 0.7, 0.5);
-    blush.position.set(side * 0.42, 0.55, 1.38);
-
-    const flipper = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), skinMat);
-    flipper.scale.set(1.42, 0.34, 0.78);
-    flipper.position.set(side * 1.18, -0.28, 0.28);
-    flipper.castShadow = true;
-
-    g.add(pad, tusk, eyelid, blush, flipper);
-  }
-
-  const snoreBubble = new THREE.Mesh(
-    new THREE.SphereGeometry(0.15, 12, 10),
-    createCandyGummyMaterial(0xbae6fd, { opacity: 0.72 })
-  );
-  snoreBubble.position.set(0.1, 0.48, 1.66);
-
-  let zzzSprite: THREE.Sprite | null = null;
-  if (sleeping) {
-    const zMat = new THREE.SpriteMaterial({
-      map: getZzzBubbleTexture(),
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-    });
-    zzzSprite = new THREE.Sprite(zMat);
-    zzzSprite.position.set(0.4, 1.95, 0.75);
-    zzzSprite.scale.set(1.4, 1.12, 1);
-    g.add(zzzSprite);
-  }
-
-  g.add(body, belly, head, snoreBubble);
-  return { group: g, zzzSprite };
-}
-
-function buildSoftVinylOrca(): THREE.Group {
-  const g = new THREE.Group();
-  const blackMat = createSoftVinylMaterial(0x1b2a4a, { roughness: 0.12, clearcoat: 0.98 });
-  const creamMat = createSoftVinylMaterial(0xfffaf2, { roughness: 0.2, clearcoat: 0.88 });
-
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.72, 2.4, 14, 20), blackMat);
-  body.rotation.x = Math.PI / 2;
-  body.castShadow = true;
-
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 12), creamMat);
-  belly.scale.set(0.84, 0.52, 1.68);
-  belly.position.set(0, -0.28, 0);
-
-  const dorsal = new THREE.Mesh(new THREE.ConeGeometry(0.34, 1.22, 12), blackMat);
-  dorsal.position.set(0, 1.0, 0.16);
-  dorsal.rotation.x = -0.32;
-  dorsal.castShadow = true;
-
-  for (const side of [-1, 1]) {
-    const patch = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), creamMat);
-    patch.scale.set(0.42, 0.65, 1.48);
-    patch.position.set(side * 0.58, 0.25, -0.86);
-
-    const pec = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), blackMat);
-    pec.scale.set(1.65, 0.25, 0.82);
-    pec.rotation.z = side * -0.45;
-    pec.position.set(side * 0.82, -0.1, -0.18);
-
-    const fluke = new THREE.Mesh(new THREE.SphereGeometry(0.35, 10, 8), blackMat);
-    fluke.scale.set(1.55, 0.22, 0.78);
-    fluke.position.set(side * 0.44, 0, 1.68);
-    g.add(patch, pec, fluke);
-  }
-
-  g.add(body, belly, dorsal);
-  return g;
-}
-
-function buildPendulumHammer(): THREE.Group {
-  const g = new THREE.Group();
-  const rollerLen = 4.1;
-  const rollerR = 0.86;
-
-  const block = new THREE.Mesh(
-    new THREE.CylinderGeometry(rollerR, rollerR, rollerLen, 20),
-    createSoftVinylMaterial(0xd946ef, { roughness: 0.16, clearcoat: 0.96 })
-  );
-  block.rotation.z = Math.PI / 2;
-  block.castShadow = true;
-
-  const flangeMat = createSoftVinylMaterial(0x2dd4bf, { roughness: 0.16, clearcoat: 0.92 });
-  const ringMat = createToyMetalMaterial(0xfbbf24);
-  for (const side of [-1, 1]) {
-    const flange = new THREE.Mesh(new THREE.CylinderGeometry(rollerR * 1.18, rollerR * 1.18, 0.34, 20), flangeMat);
-    flange.rotation.z = Math.PI / 2;
-    flange.position.x = side * (rollerLen * 0.5);
-    flange.castShadow = true;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(rollerR * 1.18, 0.08, 8, 20), ringMat);
-    rim.rotation.y = Math.PI / 2;
-    rim.position.x = side * (rollerLen * 0.5 + 0.12);
-    g.add(flange, rim);
-  }
-
-  const spikeGeos: THREE.BufferGeometry[] = [];
-  const upVec = new THREE.Vector3(0, 1, 0);
-  const tmpQuat = new THREE.Quaternion();
-  const tmpMat = new THREE.Matrix4();
-  for (let row = 0; row < 5; row++) {
-    const xPos = -rollerLen * 0.38 + (row / 4) * (rollerLen * 0.76);
-    for (let k = 0; k < 6; k++) {
-      const ang = (k / 6) * Math.PI * 2 + (row % 2) * (Math.PI / 6);
-      const dir = new THREE.Vector3(0, Math.cos(ang), Math.sin(ang));
-      const cone = new THREE.ConeGeometry(0.2, 0.52, 8);
-      tmpQuat.setFromUnitVectors(upVec, dir);
-      tmpMat.compose(
-        new THREE.Vector3(xPos, dir.y * (rollerR + 0.2), dir.z * (rollerR + 0.2)),
-        tmpQuat,
-        new THREE.Vector3(1, 1, 1)
-      );
-      cone.applyMatrix4(tmpMat);
-      spikeGeos.push(cone);
-    }
-  }
-  const mergedSpikes = mergeGeometries(spikeGeos, false)!;
-  spikeGeos.forEach((sg) => sg.dispose());
-  const spikesMesh = new THREE.Mesh(
-    mergedSpikes,
-    createSoftVinylMaterial(0xffffff, { roughness: 0.12, clearcoat: 0.96 })
-  );
-  spikesMesh.castShadow = true;
-
-  g.add(block, spikesMesh);
-  return g;
-}
-
-function buildPolarWildlifeMesh(kind: PolarWildlifeKind): THREE.Group {
-  const g = new THREE.Group();
-  const eyeMat = createSoftVinylMaterial(0x0f172a, { roughness: 0.05, clearcoat: 1.0 });
-  const blushMat = createSoftVinylMaterial(0xff8fab);
-
-  if (kind === 'beluga') {
-    const whiteMat = createSoftVinylMaterial(0xf8fdff, { roughness: 0.14, clearcoat: 0.98 });
-    const bellyMat = createSoftVinylMaterial(0xe0f2fe, { roughness: 0.18, clearcoat: 0.9 });
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.68, 2.0, 14, 20), whiteMat);
-    body.rotation.x = Math.PI / 2;
-    body.castShadow = true;
-
-    const melon = new THREE.Mesh(new THREE.SphereGeometry(0.62, 18, 16), whiteMat);
-    melon.position.set(0, 0.2, -1.15);
-    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), bellyMat);
-    snout.scale.set(1.15, 0.75, 1.35);
-    snout.position.set(0, -0.04, -1.62);
-
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), eyeMat);
-      eye.position.set(side * 0.5, 0.06, -1.32);
-      const blush = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), blushMat);
-      blush.position.set(side * 0.52, -0.06, -1.24);
-      const fin = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), whiteMat);
-      fin.scale.set(1.5, 0.25, 0.85);
-      fin.position.set(side * 0.78, -0.18, -0.2);
-      const fluke = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), whiteMat);
-      fluke.scale.set(1.6, 0.22, 0.78);
-      fluke.position.set(side * 0.42, 0.02, 1.48);
-      g.add(eye, blush, fin, fluke);
-    }
-    g.add(body, melon, snout);
-    return g;
-  }
-
-  if (kind === 'harp_seal' || kind === 'ringed_seal') {
-    const isHarp = kind === 'harp_seal';
-    const bodyMat = createSoftVinylMaterial(isHarp ? 0xf8fafc : 0x94a3b8, { roughness: 0.22, clearcoat: 0.88 });
-    const markMat = createSoftVinylMaterial(isHarp ? 0x334155 : 0x475569, { roughness: 0.24, clearcoat: 0.85 });
-    const bellyMat = createSoftVinylMaterial(0xffffff, { roughness: 0.24 });
-
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.56, 1.15, 12, 18), bodyMat);
-    body.rotation.x = Math.PI / 2;
-    body.castShadow = true;
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.46, 16, 14), isHarp ? markMat : bodyMat);
-    head.position.set(0, 0.24, -0.82);
-    head.castShadow = true;
-
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), eyeMat);
-    nose.position.set(0, 0.22, -1.26);
-
-    if (isHarp) {
-      const saddle = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.13, 10, 20, Math.PI), markMat);
-      saddle.rotation.x = Math.PI / 2;
-      saddle.position.set(0, 0.48, 0.05);
-      g.add(saddle);
-    } else {
-      const spotCoords: Array<[number, number, number]> = [
-        [-0.28, 0.46, -0.2],
-        [0.28, 0.48, 0.15],
-        [-0.18, 0.5, 0.42],
-        [0.22, 0.44, -0.35],
-      ];
-      for (const [sx, sy, sz] of spotCoords) {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.036, 6, 12), bellyMat);
-        ring.rotation.x = Math.PI / 2;
-        ring.position.set(sx, sy, sz);
-        const dot = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10), markMat);
-        dot.position.set(sx, sy - 0.01, sz);
-        g.add(ring, dot);
-      }
-    }
-
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), eyeMat);
-      eye.position.set(side * 0.22, 0.36, -1.16);
-      const flipper = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), bodyMat);
-      flipper.scale.set(1.45, 0.25, 0.72);
-      flipper.position.set(side * 0.64, -0.22, -0.25);
-      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), bodyMat);
-      tail.scale.set(0.85, 0.28, 1.45);
-      tail.position.set(side * 0.18, -0.1, 0.92);
-      g.add(eye, flipper, tail);
-    }
-    g.add(body, head, nose);
-    return g;
-  }
-
-  // Harmless waddling penguin bystander
-  const navyMat = createSoftVinylMaterial(0x1e293b, { roughness: 0.2, clearcoat: 0.92 });
-  const creamMat = createSoftVinylMaterial(0xfffbeb, { roughness: 0.24 });
-  const orangeMat = createSoftVinylMaterial(0xff8c1a, { roughness: 0.14, clearcoat: 0.95 });
-
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.46, 0.56, 12, 16), navyMat);
-  body.position.y = 0.52;
-  body.castShadow = true;
-
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.39, 14, 12), creamMat);
-  belly.scale.set(0.95, 1.18, 0.58);
-  belly.position.set(0, 0.48, -0.22);
-
-  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.32, 10), orangeMat);
-  beak.rotation.x = -Math.PI / 2;
-  beak.position.set(0, 0.88, -0.52);
-
-  for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), eyeMat);
-    eye.position.set(side * 0.17, 0.98, -0.38);
-    const wing = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.34, 6, 10), navyMat);
-    wing.position.set(side * 0.5, 0.55, 0);
-    wing.rotation.z = side * -0.35;
-    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), orangeMat);
-    foot.scale.set(1.1, 0.45, 1.45);
-    foot.position.set(side * 0.2, 0.08, -0.1);
-    g.add(eye, wing, foot);
-  }
-
-  g.add(body, belly, beak);
-  return g;
-}
-
-function buildCartoonPoopMesh(): THREE.Group {
-  const g = new THREE.Group();
-  const chocMat = createSoftVinylMaterial(0x7c4a21, { roughness: 0.16, clearcoat: 0.98 });
-  const eyeWhiteMat = createSoftVinylMaterial(0xffffff, { roughness: 0.08, clearcoat: 1.0 });
-  const pupilMat = createSoftVinylMaterial(0x0f172a, { roughness: 0.05, clearcoat: 1.0 });
-
-  const tier1 = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.24, 12, 22), chocMat);
-  tier1.rotation.x = Math.PI / 2;
-  tier1.position.y = 0.22;
-  tier1.castShadow = true;
-
-  const tier2 = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.2, 12, 20), chocMat);
-  tier2.rotation.x = Math.PI / 2;
-  tier2.position.y = 0.52;
-  tier2.castShadow = true;
-
-  const tier3 = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 12), chocMat);
-  tier3.position.y = 0.78;
-  tier3.castShadow = true;
-
-  const swirlTip = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.32, 12), chocMat);
-  swirlTip.position.set(0.05, 1.02, -0.02);
-  swirlTip.rotation.z = -0.32;
-
-  for (const side of [-1, 1]) {
-    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), eyeWhiteMat);
-    sclera.position.set(side * 0.16, 0.56, -0.42);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), pupilMat);
-    pupil.position.set(side * 0.16 + side * 0.02, 0.57, -0.5);
-    g.add(sclera, pupil);
-  }
-
-  const smile = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.024, 6, 12, Math.PI), eyeWhiteMat);
-  smile.rotation.z = Math.PI;
-  smile.position.set(0, 0.44, -0.47);
-
-  g.add(tier1, tier2, tier3, swirlTip, smile);
-  return g;
-}
-
 export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition): ObstacleVisualController {
   const root = new THREE.Group();
   scene.add(root);
 
+  const slotHandles: ModelSlotHandle[] = [];
+
+  // 1. Sculpted 85%-Submerged Polar Crystal Icebergs
   const sharedGlacierMat = createSculptedGlacierMaterial();
   for (const berg of level.icebergs) {
     root.add(buildCrystalIceberg(berg, sharedGlacierMat));
   }
 
-  // Bold Spline-Curved Inner-Wall Spike Bumpers batched into just 3 draw calls (zero curve clipping!)
+  // 2. Bold Spline-Curved Inner-Wall Spike Bumpers batched into just 3 draw calls!
   root.add(buildBatchedCurvedWallSpikes(level.spikeStrips, level.spline));
 
-  // Sparse Checkpoints
+  // 3. Sparse Checkpoints
   const checkpointMap = new Map<
     string,
     { group: THREE.Group; beaconL: THREE.Mesh; beaconR: THREE.Mesh; plasmaMat: THREE.ShaderMaterial; lit: boolean }
@@ -829,7 +391,7 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
     checkpointMap.set(cp.id, { ...built, lit: false });
   }
 
-  // Pendulum gantries anchored cleanly onto the exact bank-to-bank spanWidth (zero leg clipping/floating!)
+  // 4. Pendulum Gantries anchored cleanly onto outer banks
   const gantryMat = createSoftVinylMaterial(0xf97316, { roughness: 0.2, clearcoat: 0.9 });
   const jointMat = createSoftVinylMaterial(0x2dd4bf, { roughness: 0.18, clearcoat: 0.92 });
   for (const pd of level.pendulums) {
@@ -855,20 +417,7 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
     root.add(gantry);
   }
 
-  const thinIceMap = new Map<string, THREE.Mesh>();
-  for (const t of level.thinIceTiles) {
-    const mat = createCrystalIceMaterial(0x99f6e4, { opticalGlass: true, unique: true, emissiveIntensity: 0.14 });
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(t.halfExtents[0] * 2, t.halfExtents[1] * 2, t.halfExtents[2] * 2),
-      mat
-    );
-    mesh.position.set(...t.position);
-    mesh.rotation.y = t.rotationY;
-    mesh.receiveShadow = true;
-    root.add(mesh);
-    thinIceMap.set(t.id, mesh);
-  }
-
+  // 5. Pushable Mini Ice Floes
   const smallIceMap = new Map<string, THREE.Group>();
   for (const s of level.smallIce) {
     const g = new THREE.Group();
@@ -889,22 +438,82 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
     smallIceMap.set(s.id, g);
   }
 
+  // 6b. Heavy Pushable Giant Inflatable Rubber Ducks (synced every frame from dynamic Rapier rigid bodies!)
+  const duckMap = new Map<string, { group: THREE.Group; innerTilt: THREE.Group; phase: number }>();
+  for (const prop of level.scenicProps) {
+    if (prop.kind !== 'giant_duck_float') continue;
+    const group = new THREE.Group();
+    const innerTilt = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(MODEL_MANIFEST.prop_giant_duck_float.fallbackColor, 1.6, 2.2));
+    innerTilt.add(modelSlot);
+    group.add(innerTilt);
+    slotHandles.push(modelAssets.mountIntoSlot(modelSlot, 'prop_giant_duck_float'));
+
+    group.position.set(...prop.position);
+    group.rotation.y = prop.rotationY;
+    group.scale.setScalar(prop.scale);
+    root.add(group);
+    duckMap.set(prop.id, { group, innerTilt, phase: prop.rotationY * 3.0 });
+  }
+
+  // 7. Sleeping Fat Walrus Herds (Bigger, chubbier shared GLB + organic 360° headings + floating ZzZ!)
   const walrusMap = new Map<string, { group: THREE.Group; zzzSprite: THREE.Sprite | null; phase: number }>();
+  const zzzTex = getZzzBubbleTexture();
   level.walruses.forEach((w, idx) => {
-    const built = buildSoftVinylWalrus(w.sleeping ?? true);
-    built.group.position.set(...w.position);
-    built.group.rotation.y = w.facingY;
-    root.add(built.group);
-    walrusMap.set(w.id, { group: built.group, zzzSprite: built.zzzSprite, phase: idx * 0.9 });
+    const group = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(MODEL_MANIFEST.walrus_sleeping.fallbackColor, w.radius, 1.5));
+    group.add(modelSlot);
+    slotHandles.push(
+      modelAssets.mountIntoSlot(modelSlot, 'walrus_sleeping', {
+        instanceScale: w.radius / 1.7,
+      })
+    );
+
+    let zzzSprite: THREE.Sprite | null = null;
+    if (w.sleeping ?? true) {
+      const zMat = new THREE.SpriteMaterial({
+        map: zzzTex,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      });
+      zzzSprite = new THREE.Sprite(zMat);
+      zzzSprite.position.set(0.38, 1.78, 1.1);
+      zzzSprite.scale.set(1.5, 1.2, 1);
+      group.add(zzzSprite);
+    }
+
+    group.position.set(...w.position);
+    group.rotation.y = w.facingY;
+    root.add(group);
+    walrusMap.set(w.id, { group, zzzSprite, phase: idx * 0.9 });
   });
 
+  // 8. Cross-Road Parabolic Arc-Leaping Orcas (GLB aligned nose-forward along -Z!)
   const orcaMap = new Map<string, { orca: THREE.Group; ring: THREE.Mesh }>();
   for (const o of level.orcas) {
-    const orca = buildSoftVinylOrca();
+    const orca = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(MODEL_MANIFEST.wildlife_orca.fallbackColor, 1.0, 3.6, true));
+    orca.add(modelSlot);
+    slotHandles.push(
+      modelAssets.mountIntoSlot(modelSlot, 'wildlife_orca', {
+        instanceScale: o.radius / 2.0,
+      })
+    );
     orca.position.set(o.startPos[0], -3.6, o.startPos[2]);
+
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(1.15, 1.85, 28),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.82,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(o.startPos[0], 0.02, o.startPos[2]);
@@ -913,28 +522,64 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
     orcaMap.set(o.id, { orca, ring });
   }
 
+  // 9. Polar Wildlife Patrols (Beluga, Harp Seal, Ringed Seal, & Harmless Penguin Squads!)
   const wildlifeMap = new Map<string, { group: THREE.Group; kind: PolarWildlifeKind }>();
   for (const wl of level.wildlife) {
-    const group = buildPolarWildlifeMesh(wl.kind);
+    const modelId = WILDLIFE_TO_MODEL_ID[wl.kind];
+    const spec = MODEL_MANIFEST[modelId];
+    const group = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(spec.fallbackColor, wl.radius * 0.7, 1.3, true));
+    group.add(modelSlot);
+    slotHandles.push(modelAssets.mountIntoSlot(modelSlot, modelId));
+
     group.position.set(...wl.startPos);
     root.add(group);
     wildlifeMap.set(wl.id, { group, kind: wl.kind });
   }
 
+  // 10. Explosive Water Bombs (Shared GLB across all 11 mines, scaled proportionally to radius!)
   const mineMap = new Map<string, THREE.Group>();
   for (const m of level.mines) {
-    const mesh = buildCandyBuoyMine(m);
-    mesh.position.set(...m.position);
-    root.add(mesh);
-    mineMap.set(m.id, mesh);
+    const group = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(MODEL_MANIFEST.obstacle_buoy_mine.fallbackColor, m.radius, m.radius * 1.6, true));
+    group.add(modelSlot);
+    slotHandles.push(
+      modelAssets.mountIntoSlot(modelSlot, 'obstacle_buoy_mine', {
+        instanceScale: m.radius / 1.5,
+      })
+    );
+    group.position.set(...m.position);
+    root.add(group);
+    mineMap.set(m.id, group);
   }
 
+  // 11. Rotating Candy Waterwheel Sweepers (Arms match Rapier ±X/±Z cuboids + submerged lake pier!)
   const sweeperMap = new Map<string, THREE.Group>();
+  const pierMat = createSoftVinylMaterial(0x0284c7, { roughness: 0.24, clearcoat: 0.8 });
   for (const sw of level.sweepers) {
-    const mesh = buildCandySweeper(sw);
-    mesh.position.set(...sw.position);
-    root.add(mesh);
-    sweeperMap.set(sw.id, mesh);
+    const group = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(MODEL_MANIFEST.obstacle_candy_sweeper.fallbackColor, 1.4, 2.2));
+    group.add(modelSlot);
+    slotHandles.push(
+      modelAssets.mountIntoSlot(modelSlot, 'obstacle_candy_sweeper', {
+        instanceScale: sw.armLength / 5.0,
+      })
+    );
+
+    // Anchor lake sweepers solidly into underwater lakebed so they never appear floating on open water
+    const proj = level.spline.project(sw.position[0], sw.position[2]);
+    if (proj.sample.zone === 'broken_sea') {
+      const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.35, 3.2, 16), pierMat);
+      pier.position.y = -2.1;
+      group.add(pier);
+    }
+
+    group.position.set(...sw.position);
+    root.add(group);
+    sweeperMap.set(sw.id, group);
 
     const zoneRing = new THREE.Mesh(
       new THREE.RingGeometry(sw.armLength - 0.22, sw.armLength + 0.18, 48),
@@ -947,16 +592,23 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
       })
     );
     zoneRing.rotation.x = -Math.PI / 2;
-    zoneRing.position.set(sw.position[0], -0.04, sw.position[2]);
+    zoneRing.position.set(sw.position[0], sw.position[1] - 0.56, sw.position[2]);
     root.add(zoneRing);
   }
 
+  // 12. Low Fast Spiked Magenta Roller Pendulums (GLB roller drum centered cleanly on gantry rope!)
   const pendulumMap = new Map<string, { hammer: THREE.Group; rope: THREE.Mesh; pivot: [number, number, number] }>();
   for (const pd of level.pendulums) {
-    const hammer = buildPendulumHammer();
+    const hammer = new THREE.Group();
+    const modelSlot = new THREE.Group();
+    modelSlot.add(createCandyFallbackProxy(MODEL_MANIFEST.obstacle_pendulum_roller.fallbackColor, 0.9, 1.8, true));
+    hammer.add(modelSlot);
+    slotHandles.push(modelAssets.mountIntoSlot(modelSlot, 'obstacle_pendulum_roller'));
+
     const headY = pd.pivot[1] - pd.armLength;
     hammer.position.set(pd.pivot[0], headY, pd.pivot[2]);
     hammer.rotation.y = pd.yaw;
+
     const rope = new THREE.Mesh(
       new THREE.CylinderGeometry(0.14, 0.14, 1, 10),
       createSoftVinylMaterial(0xf97316)
@@ -967,14 +619,24 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
     pendulumMap.set(pd.id, { hammer, rope, pivot: pd.pivot });
   }
 
-  // Pre-allocated Pool of 16 3D Cartoon Poops
+  // 13. Pre-allocated Pool of 16 3D Cartoon Poops — lazily hydrates GLB ONLY upon first poop spawn!
   const poopPool: THREE.Group[] = [];
+  let poopPoolHydrated = false;
   for (let i = 0; i < 16; i++) {
-    const poopMesh = buildCartoonPoopMesh();
-    poopMesh.visible = false;
-    root.add(poopMesh);
-    poopPool.push(poopMesh);
+    const poopGroup = new THREE.Group();
+    poopGroup.add(createCandyFallbackProxy(MODEL_MANIFEST.prop_cartoon_poop.fallbackColor, 0.45, 1.1));
+    poopGroup.visible = false;
+    root.add(poopGroup);
+    poopPool.push(poopGroup);
   }
+
+  const ensurePoopPoolHydrated = () => {
+    if (poopPoolHydrated) return;
+    poopPoolHydrated = true;
+    for (const slot of poopPool) {
+      slotHandles.push(modelAssets.mountIntoSlot(slot, 'prop_cartoon_poop'));
+    }
+  };
 
   const tmpUp = new THREE.Vector3(0, 1, 0);
   const tmpPivot = new THREE.Vector3();
@@ -982,43 +644,21 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
   const tmpMid = new THREE.Vector3();
   const tmpDir = new THREE.Vector3();
 
-  const thinIceSavedVis = new Map<string, boolean>();
-
   return {
     root,
-    setTransmissiveVisible(visible: boolean) {
-      if (!visible) {
-        thinIceSavedVis.clear();
-        for (const [id, mesh] of thinIceMap) {
-          thinIceSavedVis.set(id, mesh.visible);
-          mesh.visible = false;
-        }
-      } else {
-        for (const [id, mesh] of thinIceMap) {
-          const prev = thinIceSavedVis.get(id);
-          if (prev !== undefined) mesh.visible = prev;
-        }
-      }
-    },
     update(time: number, obstacles: DynamicObstacleState[], poops: PoopSimState[] = []) {
       for (const ob of obstacles) {
-        if (ob.kind === 'thin_ice') {
-          const m = thinIceMap.get(ob.id);
-          if (!m) continue;
-          m.visible = !ob.collapsed;
-          if (!ob.collapsed) {
-            const mat = m.material as THREE.MeshPhysicalMaterial;
-            mat.color.setHex(0x99f6e4).lerp(new THREE.Color(0xff5c8a), ob.stateValue);
-            mat.emissive.setHex(ob.stateValue > 0.2 ? 0xff476f : 0x0ea5e9);
-            mat.emissiveIntensity = 0.14 + ob.stateValue * 0.44;
-            const shake = ob.stateValue > 0.12 ? Math.sin(time * 42) * 0.06 * ob.stateValue : 0;
-            m.position.set(ob.position[0] + shake, ob.position[1], ob.position[2]);
-          }
-        } else if (ob.kind === 'small_ice') {
+        if (ob.kind === 'small_ice') {
           const m = smallIceMap.get(ob.id);
           if (!m) continue;
           m.position.set(...ob.position);
           m.quaternion.set(...ob.quaternion);
+        } else if (ob.kind === 'rubber_duck') {
+          const entry = duckMap.get(ob.id);
+          if (!entry) continue;
+          entry.group.position.set(...ob.position);
+          entry.group.quaternion.set(...ob.quaternion);
+          entry.innerTilt.rotation.z = Math.sin(time * 1.6 + entry.phase) * 0.055;
         } else if (ob.kind === 'walrus') {
           const entry = walrusMap.get(ob.id);
           if (!entry) continue;
@@ -1027,7 +667,7 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
           entry.group.scale.set(1 + breath + boing, 1 - breath - boing * 0.8, 1 + breath + boing);
           if (entry.zzzSprite) {
             const zCycle = (time * 0.55 + entry.phase) % 1;
-            entry.zzzSprite.position.set(0.4 + Math.sin(zCycle * Math.PI * 2) * 0.22, 1.85 + zCycle * 1.1, 0.75);
+            entry.zzzSprite.position.set(0.38 + Math.sin(zCycle * Math.PI * 2) * 0.22, 1.65 + zCycle * 1.08, 1.1);
             entry.zzzSprite.material.opacity = Math.sin(zCycle * Math.PI) * 0.95;
           }
         } else if (ob.kind === 'orca') {
@@ -1103,6 +743,9 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
         }
       }
 
+      if (poops.length > 0) {
+        ensurePoopPoolHydrated();
+      }
       for (let i = 0; i < poopPool.length; i++) {
         const mesh = poopPool[i];
         const p = poops[i];
@@ -1120,6 +763,7 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
       }
     },
     dispose() {
+      for (const h of slotHandles) h.cancel();
       scene.remove(root);
       disposeObject3DResources(root);
     },

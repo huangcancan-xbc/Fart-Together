@@ -4,7 +4,7 @@ export type GamePhase = 'lobby' | 'countdown' | 'playing' | 'frozen_gameover' | 
 
 export type AnimalId = 'penguin' | 'polar_bear' | 'seal' | 'rubber_duck';
 
-export type TerrainZoneType = 'pure_ice' | 'thin_ice' | 'broken_sea' | 'ramp' | 'finish';
+export type TerrainZoneType = 'pure_ice' | 'broken_sea' | 'ramp' | 'finish';
 
 export type FailureReason = 'frozen' | 'exploded' | 'shattered_on_ice' | null;
 
@@ -36,6 +36,10 @@ export interface PlayerSimState {
   isFarting: boolean;
   /** 1..0 remaining gas energy tank; regenerates over time; MUST have gas (>0) to thrust! */
   gasEnergy: number;
+  /** Dynamic thrust intensity 0..1 smoothly ramping across 3 tiers (Micro -> Cruise -> Turbo)! */
+  thrustLevel: number;
+  /** Active smooth propulsion tier: 0 = idle, 1 = micro nudge, 2 = cruise jet, 3 = turbo climb/brake! */
+  thrustTier: 0 | 1 | 2 | 3;
   /** True during brief mandatory recovery after draining gasEnergy completely to 0. */
   exhausted: boolean;
   /** Brief elastic stretch timer immediately after firing a tap toot. */
@@ -78,8 +82,8 @@ export interface PoopSimState {
 }
 
 export type DynamicObstacleKind =
-  | 'thin_ice'
   | 'small_ice'
+  | 'rubber_duck'
   | 'mine'
   | 'sweeper'
   | 'pendulum'
@@ -97,7 +101,7 @@ export interface DynamicObstacleState {
   kind: DynamicObstacleKind;
   position: [number, number, number];
   quaternion: [number, number, number, number];
-  /** Kind-specific animation/state value (thin_ice crack, walrus squish, orca airborne, walker stride, cp unlocked). */
+  /** Kind-specific animation/state value (walrus squish, orca airborne, walker stride, cp unlocked). */
   stateValue: number;
   collapsed?: boolean;
   exploded?: boolean;
@@ -144,8 +148,6 @@ export type GameEventType =
   | 'penguin_bump'
   | 'spike_hit'
   | 'wildlife_hit'
-  | 'thin_ice_crack'
-  | 'thin_ice_collapse'
   | 'orca_leap'
   | 'checkpoint_reached'
   | 'respawned'

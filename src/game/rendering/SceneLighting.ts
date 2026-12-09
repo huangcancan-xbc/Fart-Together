@@ -113,10 +113,10 @@ export function createSceneLighting(
   scene.environment = envMap;
   scene.environmentIntensity = 0.76;
   scene.background = new THREE.Color(0x7fd6ff);
-  scene.fog = new THREE.Fog(0xbfefff, 165, 410);
+  scene.fog = new THREE.Fog(0xbfefff, 195, 520);
 
   // Luminous sunlit polar-tropical HDR sky dome with subtle zenith aurora ribbon!
-  const skyGeo = new THREE.SphereGeometry(430, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(680, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,

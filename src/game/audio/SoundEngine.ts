@@ -12,7 +12,6 @@ type SoundKey =
   | 'sfx_poop'
   | 'sfx_penguin_squawk'
   | 'sfx_checkpoint'
-  | 'sfx_ice_crack'
   | 'sfx_ice_shatter'
   | 'sfx_splash'
   | 'sfx_freeze'
@@ -38,7 +37,6 @@ const AUDIO_MANIFEST: Record<SoundKey, string> = {
   sfx_poop: './audio/sfx_poop.wav',
   sfx_penguin_squawk: './audio/sfx_penguin_squawk.wav',
   sfx_checkpoint: './audio/sfx_checkpoint.wav',
-  sfx_ice_crack: './audio/sfx_ice_crack.wav',
   sfx_ice_shatter: './audio/sfx_ice_shatter.wav',
   sfx_splash: './audio/sfx_splash.wav',
   sfx_freeze: './audio/sfx_freeze.wav',
@@ -318,10 +316,6 @@ export class SoundEngine {
     this.stopContinuousFartSound();
     this.playBuffer('sfx_ice_shatter', { volume: 1.0, rate: 0.92 });
     this.playBuffer('vo_shattered', { volume: 0.94, isVoice: true, forceVoice: true });
-  }
-
-  playIceCrack(): void {
-    this.playBuffer('sfx_ice_crack', { volume: 0.82, rate: 0.94 + Math.random() * 0.12 });
   }
 
   playWalrusBounce(comboCount = 1): void {

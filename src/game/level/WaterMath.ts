@@ -17,13 +17,13 @@ export function getWaterWaveHeight(x: number, z: number, time: number): number {
 
 /**
  * Classifies the active terrain physics zone using the Starting Round Pond,
- * parametric course spline, and Donut Ring right-branch thin-ice shortcut.
+ * parametric course spline, and Donut Ring right-branch open-water polar shortcut.
  */
 export function getZoneAtPosition(
   level: LevelDefinition,
   x: number,
   z: number,
-  y: number
+  _y = 0
 ): { zone: TerrainZoneType; sectionLabel: string; progress: number; s: number } {
   const pond = level.startPond;
   const distPond = Math.hypot(x - pond.center[0], z - pond.center[2]);
@@ -48,28 +48,22 @@ export function getZoneAtPosition(
     };
   }
 
-  // Thin-ice glass tiles curving around the Right Arc of Donut Ring Island
-  for (const tile of level.thinIceTiles) {
-    const dx = x - tile.position[0];
-    const dz = z - tile.position[2];
-    const dist = Math.hypot(dx, dz);
-    const maxR = Math.hypot(tile.halfExtents[0], tile.halfExtents[2]);
-    if (dist <= maxR + 0.8 && y > -0.75) {
-      return {
-        zone: 'thin_ice',
-        sectionLabel: '环形岛 · 脆脆捷径',
-        progress: proj.progress,
-        s: proj.s,
-      };
-    }
-  }
-
-  // Right side of Donut Ring Island outside tiles is open water!
+  // Right branch of Donut Ring Island is a pure open-water polar waterway shortcut!
   const island = level.ringIsland;
-  if (proj.s >= island.startS + 6 && proj.s <= island.endS - 6 && proj.lateralOffset > 2.0) {
+  if (proj.s >= island.startS + 6 && proj.s <= island.endS - 6 && proj.lateralOffset > -0.5) {
     return {
       zone: 'broken_sea',
-      sectionLabel: '环形岛水域',
+      sectionLabel: '环形岛 · 极地水道',
+      progress: proj.progress,
+      s: proj.s,
+    };
+  }
+
+  // Anywhere outside the outer guardrail walls is open polar sea!
+  if (Math.abs(proj.lateralOffset) > proj.sample.halfWidth + 2.2) {
+    return {
+      zone: 'broken_sea',
+      sectionLabel: '极地外海',
       progress: proj.progress,
       s: proj.s,
     };

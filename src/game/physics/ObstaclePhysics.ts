@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { DynamicObstacleState, GameEvent } from '../../types/game';
-import { FIXED_TIMESTEP, ZONE_PHYSICS } from '../config/constants';
+import { FIXED_TIMESTEP } from '../config/constants';
 import { buildCoursePerimeterFrames, sampleWallFrame } from '../level/CoursePerimeter';
 import { CheckpointSpec, LevelDefinition, PolarWildlifeKind } from '../level/LevelTypes';
 import { getWaterWaveHeight } from '../level/WaterMath';
@@ -26,21 +26,18 @@ export interface HazardColliderMeta {
   position: () => [number, number, number];
 }
 
-interface ThinIceRuntime {
-  id: string;
-  collider: RAPIER.Collider;
-  basePos: [number, number, number];
-  halfExtents: [number, number, number];
-  rotationY: number;
-  crackProgress: number;
-  collapsed: boolean;
-  respawnTimer: number;
-}
-
 interface SmallIceRuntime {
   id: string;
   body: RAPIER.RigidBody;
   radius: number;
+}
+
+interface DuckFloatRuntime {
+  id: string;
+  body: RAPIER.RigidBody;
+  homePos: [number, number, number];
+  scale: number;
+  phase: number;
 }
 
 interface WalrusRuntime {
@@ -126,8 +123,8 @@ function quatFromYawPitch(yaw: number, pitch: number): { x: number; y: number; z
 export class ObstaclePhysics {
   readonly colliderMap = new Map<number, HazardColliderMeta>();
 
-  private thinIce: ThinIceRuntime[] = [];
   private smallIce: SmallIceRuntime[] = [];
+  private ducks: DuckFloatRuntime[] = [];
   private walruses: WalrusRuntime[] = [];
   private orcas: OrcaRuntime[] = [];
   private mines: MineRuntime[] = [];
@@ -334,37 +331,7 @@ export class ObstaclePhysics {
   }
 
   private buildDynamicObstacles(world: RAPIER.World): void {
-    // 1. Thin ice glass stepping tiles
-    for (const tile of this.level.thinIceTiles) {
-      const body = world.createRigidBody(
-        RAPIER.RigidBodyDesc.fixed()
-          .setTranslation(tile.position[0], tile.position[1], tile.position[2])
-          .setRotation(quatFromYawPitch(tile.rotationY, 0))
-      );
-      const col = world.createCollider(
-        RAPIER.ColliderDesc.roundCuboid(
-          Math.max(0.2, tile.halfExtents[0] - 0.12),
-          Math.max(0.08, tile.halfExtents[1] - 0.12),
-          Math.max(0.2, tile.halfExtents[2] - 0.12),
-          0.12
-        )
-          .setFriction(0.02)
-          .setRestitution(0.1),
-        body
-      );
-      this.thinIce.push({
-        id: tile.id,
-        collider: col,
-        basePos: [...tile.position],
-        halfExtents: [...tile.halfExtents],
-        rotationY: tile.rotationY,
-        crackProgress: 0,
-        collapsed: false,
-        respawnTimer: 0,
-      });
-    }
-
-    // 2. Sculpted Polar Crystal Icebergs
+    // 1. Sculpted Polar Crystal Icebergs
     for (const berg of this.level.icebergs) {
       const body = world.createRigidBody(
         RAPIER.RigidBodyDesc.fixed().setTranslation(
@@ -549,9 +516,9 @@ export class ObstaclePhysics {
         const f1 = sampleWallFrame(this.level.spline, s1, sp.side);
         const avgHw = (f0.halfWidth + f1.halfWidth) * 0.5;
         const isNarrow = avgHw <= 4.6;
-        // Trim inward protrusion on 6.5m narrow chutes so the 4.3m ice block always has generous safe clearance!
-        const inset = isNarrow ? 0.44 : 0.68;
-        const halfThick = isNarrow ? 0.40 : 0.56;
+        // Match coaxial candy-fused rail thorns: compact inward reach so hitboxes align seamlessly with thorns!
+        const inset = isNarrow ? 0.18 : 0.34;
+        const halfThick = isNarrow ? 0.36 : 0.44;
 
         const ax = f0.x + f0.inX * inset;
         const az = f0.z + f0.inZ * inset;
@@ -617,25 +584,44 @@ export class ObstaclePhysics {
       });
     }
 
-    // 11. Solid colliders for navigable water scenic props (Giant Inflatable Rubber Ducks + Pond Pancake Floes & Shore Crystals!)
+    // 11. Solid colliders for navigable water scenic props:
+    // Giant Inflatable Rubber Ducks are HEAVY pushable dynamic buoyant bodies (budge slowly with weighty drag!)
     for (const prop of this.level.scenicProps) {
       if (prop.kind === 'giant_duck_float') {
         const duckRadius = 1.68 * prop.scale;
+        const halfH = 0.95 * prop.scale;
+        const centerYOffset = 0.72 * prop.scale;
+        // Weighty inflatable mass (~1.8x-2.0x raft mass) + moderate water drag -> clearly pushable ~2-4m yet heavy!
+        const targetMass = 9.5 * (0.75 + 0.25 * (prop.scale / 1.35));
         const body = world.createRigidBody(
-          RAPIER.RigidBodyDesc.fixed().setTranslation(
-            prop.position[0],
-            prop.position[1] + 0.85 * prop.scale,
-            prop.position[2]
-          )
+          RAPIER.RigidBodyDesc.dynamic()
+            .setTranslation(prop.position[0], prop.position[1] + centerYOffset, prop.position[2])
+            .setRotation(quatFromYawPitch(prop.rotationY, 0))
+            .setLinearDamping(1.65)
+            .setAngularDamping(1.8)
+            .enabledRotations(false, true, false)
         );
         const col = world.createCollider(
-          RAPIER.ColliderDesc.cylinder(1.15 * prop.scale, duckRadius).setRestitution(1.05).setFriction(0.05),
+          RAPIER.ColliderDesc.cylinder(halfH, duckRadius)
+            .setMass(targetMass)
+            .setRestitution(0.55)
+            .setFriction(0.08),
           body
         );
+        this.ducks.push({
+          id: prop.id,
+          body,
+          homePos: [prop.position[0], prop.position[1], prop.position[2]],
+          scale: prop.scale,
+          phase: prop.rotationY * 3.0,
+        });
         this.colliderMap.set(col.handle, {
           kind: 'rubber_duck',
           id: prop.id,
-          position: () => [prop.position[0], prop.position[1] + 0.65 * prop.scale, prop.position[2]],
+          position: () => {
+            const p = body.translation();
+            return [p.x, p.y, p.z];
+          },
         });
       } else if (prop.kind === 'polar_pancake_floe') {
         const body = world.createRigidBody(
@@ -687,17 +673,14 @@ export class ObstaclePhysics {
 
   step(
     elapsedTime: number,
-    raftPos: [number, number, number],
     raftS: number,
     emit: EventEmitter
   ): {
-    thinIceCollapsedUnderRaft: boolean;
     reachedCheckpoint: CheckpointSpec | null;
   } {
-    let thinIceCollapsedUnderRaft = false;
     let reachedCheckpoint: CheckpointSpec | null = null;
 
-    // 1. Cross-Road Parabolic Arc-Leaping Orcas
+    // 1. Ocean-to-Ocean Parabolic Arc-Leaping Orcas (launch from outside sea, vault over rails, splash back into sea!)
     for (const orca of this.orcas) {
       const cycle = ((elapsedTime + orca.phaseOffset) % orca.period) / orca.period;
       const dxSpan = orca.endPos[0] - orca.startPos[0];
@@ -710,24 +693,27 @@ export class ObstaclePhysics {
       let pitch = 0;
       let airborne = false;
 
-      if (cycle >= 0.44 && cycle <= 0.90) {
-        const u = (cycle - 0.44) / 0.46;
+      if (cycle >= 0.42 && cycle <= 0.90) {
+        const u = (cycle - 0.42) / 0.48;
         x = orca.startPos[0] + dxSpan * u;
         z = orca.startPos[2] + dzSpan * u;
         const baseY = orca.startPos[1] + (orca.endPos[1] - orca.startPos[1]) * u;
-        const liftSpan = orca.arcHeight + 2.2;
-        y = baseY - 2.2 + Math.sin(u * Math.PI) * liftSpan;
+        const launchDepth = 2.0;
+        const liftSpan = orca.arcHeight + launchDepth;
+        const sinU = Math.max(0.0005, Math.sin(u * Math.PI));
+        const archShape = Math.pow(sinU, 0.78);
+        y = baseY - launchDepth + archShape * liftSpan;
 
         const horizSpan = Math.hypot(dxSpan, dzSpan) || 1;
-        const dyDu = Math.cos(u * Math.PI) * Math.PI * liftSpan;
-        pitch = Math.atan2(dyDu, horizSpan);
-        airborne = y > baseY - 0.1;
+        const dyDu = 0.78 * Math.pow(sinU, -0.22) * Math.cos(u * Math.PI) * Math.PI * liftSpan;
+        pitch = Math.max(-1.05, Math.min(1.05, Math.atan2(dyDu, horizSpan)));
+        airborne = y > baseY - 0.15;
       }
 
       if (airborne && !orca.wasAirborne) {
-        emit({ type: 'orca_leap', position: [x, Math.max(0.08, orca.startPos[1] + 0.1), z] });
+        emit({ type: 'orca_leap', position: [x, -0.18, z] });
       } else if (!airborne && orca.wasAirborne) {
-        emit({ type: 'orca_leap', position: [orca.endPos[0], Math.max(0.08, orca.endPos[1] + 0.1), orca.endPos[2]] });
+        emit({ type: 'orca_leap', position: [x, -0.18, z] });
       }
       orca.wasAirborne = airborne;
 
@@ -785,7 +771,7 @@ export class ObstaclePhysics {
       }
 
       const yaw = Math.atan2(-dx * dirSign, -dz * dirSign);
-      wl.stridePhase = elapsedTime * (wl.kind === 'penguin_walker' ? 7.5 : 4.2) + wl.phaseOffset;
+      wl.stridePhase = elapsedTime * (wl.kind === 'penguin_walker' ? 4.4 : 4.2) + wl.phaseOffset;
       wl.body.setNextKinematicTranslation({ x, y, z });
       wl.body.setNextKinematicRotation(quatFromYawPitch(yaw, 0));
     }
@@ -795,46 +781,7 @@ export class ObstaclePhysics {
       if (w.bounceCooldown > 0) w.bounceCooldown = Math.max(0, w.bounceCooldown - FIXED_TIMESTEP);
     }
 
-    // 4. Cracking thin-ice glass tiles
-    const collapseTime = ZONE_PHYSICS.thin_ice.collapseTime ?? 1.45;
-    for (const tile of this.thinIce) {
-      if (tile.collapsed) {
-        tile.respawnTimer -= FIXED_TIMESTEP;
-        if (tile.respawnTimer <= 0) {
-          tile.collapsed = false;
-          tile.crackProgress = 0;
-          tile.collider.setEnabled(true);
-        }
-        continue;
-      }
-
-      const distXZ = Math.hypot(raftPos[0] - tile.basePos[0], raftPos[2] - tile.basePos[2]);
-      const touchR = Math.max(tile.halfExtents[0], tile.halfExtents[2]) + 1.15;
-      const touching = distXZ <= touchR && Math.abs(raftPos[1] - tile.basePos[1]) < 1.35;
-
-      if (touching) {
-        const prev = tile.crackProgress;
-        tile.crackProgress = Math.min(1, tile.crackProgress + FIXED_TIMESTEP / collapseTime);
-        if (prev < 0.22 && tile.crackProgress >= 0.22) {
-          emit({ type: 'thin_ice_crack', position: [...tile.basePos] });
-        }
-        if (tile.crackProgress >= 1) {
-          tile.collapsed = true;
-          tile.respawnTimer = 6.0;
-          tile.collider.setEnabled(false);
-          thinIceCollapsedUnderRaft = true;
-          emit({
-            type: 'thin_ice_collapse',
-            position: [...tile.basePos],
-            callout: '咔嚓！薄冰捷径塌陷啦！',
-          });
-        }
-      } else {
-        tile.crackProgress = Math.max(0, tile.crackProgress - FIXED_TIMESTEP * 0.28);
-      }
-    }
-
-    // 5. Pushable mini ice floes buoyancy
+    // 4. Pushable mini ice floes buoyancy
     for (const floe of this.smallIce) {
       const p = floe.body.translation();
       const waveY = getWaterWaveHeight(p.x, p.z, elapsedTime);
@@ -846,6 +793,33 @@ export class ObstaclePhysics {
       }
     }
 
+    // 5b. Heavy Pushable Giant Inflatable Rubber Ducks: buoyant wave bobbing + gentle home-lagoon leash
+    for (const duck of this.ducks) {
+      const p = duck.body.translation();
+      const vel = duck.body.linvel();
+      const mass = duck.body.mass();
+      const waveY = Math.sin(elapsedTime * 2.0 + duck.phase) * 0.09 + getWaterWaveHeight(p.x, p.z, elapsedTime) * 0.28;
+      const targetY = duck.homePos[1] + 0.72 * duck.scale + waveY;
+      const dy = targetY - p.y;
+      // Gravity-compensated buoyant spring keeps the heavy duck floating smoothly on the waterline!
+      const ay = Math.max(-18, Math.min(48, 22.0 + dy * 42.0 - vel.y * 10.0));
+      let fx = 0;
+      let fz = 0;
+      // Gentle lagoon leash only if pushed far (> 11m) from its open water spot so ducks move freely yet stay in water
+      const driftX = duck.homePos[0] - p.x;
+      const driftZ = duck.homePos[2] - p.z;
+      const driftDist = Math.hypot(driftX, driftZ);
+      if (driftDist > 11.0) {
+        const pull = (driftDist - 11.0) * 0.65;
+        fx = (driftX / driftDist) * pull;
+        fz = (driftZ / driftDist) * pull;
+      }
+      duck.body.applyImpulse(
+        { x: fx * mass * FIXED_TIMESTEP, y: ay * mass * FIXED_TIMESTEP, z: fz * mass * FIXED_TIMESTEP },
+        true
+      );
+    }
+
     // 6. Sparse Checkpoint activation when raft crosses checkpoint station!
     for (const cp of this.checkpoints) {
       if (cp.activated) continue;
@@ -855,24 +829,11 @@ export class ObstaclePhysics {
       }
     }
 
-    return { thinIceCollapsedUnderRaft, reachedCheckpoint };
+    return { reachedCheckpoint };
   }
 
   buildSnapshot(): DynamicObstacleState[] {
     return [
-      ...this.thinIce.map((t) => ({
-        id: t.id,
-        kind: 'thin_ice' as const,
-        position: [...t.basePos] as [number, number, number],
-        quaternion: [0, Math.sin(t.rotationY * 0.5), 0, Math.cos(t.rotationY * 0.5)] as [
-          number,
-          number,
-          number,
-          number,
-        ],
-        stateValue: t.crackProgress,
-        collapsed: t.collapsed,
-      })),
       ...this.smallIce.map((s) => {
         const p = s.body.translation();
         const q = s.body.rotation();
@@ -882,6 +843,17 @@ export class ObstaclePhysics {
           position: [p.x, p.y, p.z] as [number, number, number],
           quaternion: [q.x, q.y, q.z, q.w] as [number, number, number, number],
           stateValue: s.radius,
+        };
+      }),
+      ...this.ducks.map((d) => {
+        const p = d.body.translation();
+        const q = d.body.rotation();
+        return {
+          id: d.id,
+          kind: 'rubber_duck' as const,
+          position: [p.x, p.y - 0.72 * d.scale, p.z] as [number, number, number],
+          quaternion: [q.x, q.y, q.z, q.w] as [number, number, number, number],
+          stateValue: d.scale,
         };
       }),
       ...this.walruses.map((w) => {

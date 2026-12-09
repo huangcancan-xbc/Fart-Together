@@ -40,10 +40,10 @@ export const ANIMAL_PROFILES: Record<AnimalId, AnimalProfile> = {
   },
   polar_bear: {
     id: 'polar_bear',
-    name: '软糖白熊',
+    name: '软糖熊',
     nickname: '草莓围巾团',
-    emoji: '🐻‍❄️',
-    tagline: '奶霜软胶手感，憋屁脸红像大福',
+    emoji: '🧸',
+    tagline: '草莓软糖手感，憋屁脸红像大福',
     cardColor: '#fb7185',
     palette: {
       body: 0xfff7f2,

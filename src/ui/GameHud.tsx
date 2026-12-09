@@ -104,11 +104,23 @@ export const GameHud: React.FC<GameHudProps> = ({
             {/* Remaining Gas Energy Tank */}
             <div className="space-y-0.5">
               <div className="flex items-center justify-between text-[10px] font-black">
-                <span className={player.exhausted ? 'text-rose-600 animate-pulse' : 'text-slate-700'}>
+                <span
+                  className={
+                    player.exhausted
+                      ? 'text-rose-600 animate-pulse'
+                      : player.thrustTier === 3
+                        ? 'text-fuchsia-600'
+                        : 'text-slate-700'
+                  }
+                >
                   {player.exhausted
                     ? '😮‍💨 气量恢复中...'
                     : player.isFarting
-                      ? '💨 喷屁中!'
+                      ? player.thrustTier === 3
+                        ? '🔥 大喷冲刺!'
+                        : player.thrustTier === 2
+                          ? '💨 中喷巡航'
+                          : '💨 轻喷微调'
                       : `💨 气量 ${Math.round(gasPct)}%`}
                 </span>
                 <div className="flex items-center gap-1">
@@ -129,9 +141,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                   className={`h-full rounded-full transition-all duration-75 ${
                     player.exhausted
                       ? 'bg-gradient-to-r from-rose-500 to-orange-400 animate-pulse'
-                      : lowGas
-                        ? 'bg-gradient-to-r from-amber-400 to-orange-500'
-                        : 'bg-gradient-to-r from-emerald-500 via-lime-400 to-green-300'
+                      : player.thrustTier === 3
+                        ? 'bg-gradient-to-r from-amber-400 via-pink-500 to-fuchsia-500'
+                        : lowGas
+                          ? 'bg-gradient-to-r from-amber-400 to-orange-500'
+                          : 'bg-gradient-to-r from-emerald-500 via-lime-400 to-green-300'
                   }`}
                   style={{ width: `${gasPct}%` }}
                 />

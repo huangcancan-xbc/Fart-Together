@@ -22,6 +22,11 @@ import { LevelDefinition } from '../level/LevelTypes';
 import { getWaterWaveHeight, getZoneAtPosition } from '../level/WaterMath';
 import { EventEmitter } from './ObstaclePhysics';
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 export class RaftPhysics {
   readonly body: RAPIER.RigidBody;
   readonly collider: RAPIER.Collider;
@@ -32,6 +37,7 @@ export class RaftPhysics {
   private zone: TerrainZoneType = 'broken_sea';
   private sectionLabel = '极地起点圆湖';
   private slopePitch = 0;
+  private slopeDyDs = 0;
   private wasInSea = true;
   private progress = 0;
 
@@ -39,9 +45,13 @@ export class RaftPhysics {
   private localOffset: [number, number] = [0, 0];
   private aimAngle = 0;
 
-  // Gas Capacity Tank (1.0 = full -> 0.0 = empty; regenerates passively over time; MUST have gas to thrust!)
+  // Gas Capacity Tank (2x capacity; 1.0 = full -> 0.0 = empty; regenerates passively over time)
   private isFarting = false;
   private gasEnergy = 1.0;
+  private fartHoldDuration = 0;
+  private smoothedThrustFactor = 0.48;
+  private thrustLevel = 0;
+  private thrustTier: 0 | 1 | 2 | 3 = 0;
   private exhausted = false;
   private jetPuffTimer = 0;
   private blastStretchTimer = 0;
@@ -133,6 +143,10 @@ export class RaftPhysics {
     this.respawnProgress = 0;
     this.invulnTimer = FART_LIMITS.respawnInvulnSeconds;
     this.gasEnergy = 1.0;
+    this.fartHoldDuration = 0;
+    this.smoothedThrustFactor = 0.48;
+    this.thrustLevel = 0;
+    this.thrustTier = 0;
     this.exhausted = false;
     this.isFarting = false;
     this.jetPuffTimer = 0;
@@ -183,6 +197,9 @@ export class RaftPhysics {
 
     if (!canControl) {
       this.isFarting = false;
+      this.fartHoldDuration = 0;
+      this.thrustLevel = 0;
+      this.thrustTier = 0;
       return;
     }
 
@@ -212,7 +229,7 @@ export class RaftPhysics {
     const profile = ANIMAL_PROFILES[this.animalId];
     const thrustMult = zoneCfg.thrustMultiplier;
 
-    // 1. Instant Single-Tap Toot — ONLY if remaining gasEnergy is sufficient!
+    // 1. Instant Single-Tap Micro Toot (Tier 1 gentle precision nudge for narrow bridges & fine turns!)
     if (input.tapTriggered && !this.exhausted && this.gasEnergy >= FART_LIMITS.minTapGasRequired) {
       const imp = tuning.tapFartImpulse * thrustMult;
       const eccPos = this.localToWorld(this.localOffset[0] * 0.14, this.localOffset[1] * 0.14);
@@ -230,7 +247,7 @@ export class RaftPhysics {
         type: 'fart_tap',
         position: worldPos,
         aimAngle: this.aimAngle,
-        intensity: 0.75,
+        intensity: 0.52,
         color: profile.palette.fartPrimary,
       });
 
@@ -239,18 +256,56 @@ export class RaftPhysics {
       }
     }
 
-    // 2. Continuous Hold Jet Propulsion — drains gasEnergy tank, auto-stops at 0% + chance to spawn poop!
+    // 2. Smooth 3-Tier Dynamic Continuous Jet Propulsion:
+    //    Tier 1 (0.00-0.42s): Gentle micro-adjustment (~0.48x -> 1.0x via cubic smoothstep)
+    //    Tier 2 (0.42-1.45s): Comfortable everyday cruise thrust (~1.0x baseline)
+    //    Tier 3 (1.45s+):     Smooth swell up to ~1.68x turbo power for steep climbs, downhill reverse braking & boost!
     if (input.farting && !this.exhausted && this.gasEnergy > 0.01) {
       this.isFarting = true;
-      const thrustStep = tuning.continuousFartAccel * thrustMult * FIXED_TIMESTEP;
+      this.fartHoldDuration += FIXED_TIMESTEP;
+
+      const u12 = smoothstep(0.08, 0.58, this.fartHoldDuration);
+      const u23 = smoothstep(1.25, 2.25, this.fartHoldDuration);
+      const targetFactor = 0.48 + u12 * 0.52 + u23 * 0.68; // 0.48 -> 1.00 -> 1.68 silky smooth!
+      // Exponential smoothing prevents ANY abrupt jerk when pressing or transitioning tiers
+      this.smoothedThrustFactor +=
+        (targetFactor - this.smoothedThrustFactor) * Math.min(1, FIXED_TIMESTEP * 6.0);
+      this.thrustLevel = Math.max(0, Math.min(1, (this.smoothedThrustFactor - 0.48) / 1.2));
+      this.thrustTier = this.fartHoldDuration < 0.42 ? 1 : this.fartHoldDuration < 1.5 ? 2 : 3;
+
+      // Extra reverse-thrust braking & moderate-slope uphill leverage!
+      // When spraying uphill (either climbing a ramp OR turned around reverse-thrusting up a moderate downhill!),
+      // align thrust cleanly along the 3D ice slope so reverse thrust decisively beats gravity on moderate slopes!
+      const vel = this.body.linvel();
+      const proj = this.level.spline.project(raftPos.x, raftPos.z);
+      const aimAlongTrack = dirX * proj.sample.tx + dirZ * proj.sample.tz;
+      const aimUphill = aimAlongTrack * this.slopeDyDs;
+      const opposingDot = dirX * vel.x + dirZ * vel.z;
+      const reverseBrakeBonus =
+        opposingDot < -1.2 ? 1.0 + Math.min(0.28, (-opposingDot - 1.2) * 0.035) * (0.5 + 0.5 * u23) : 1.0;
+      const uphillPowerBonus = aimUphill > 0.02 ? 1.0 + Math.min(0.45, aimUphill * 3.2) : 1.0;
+
+      const thrustStep =
+        tuning.continuousFartAccel *
+        this.smoothedThrustFactor *
+        thrustMult *
+        reverseBrakeBonus *
+        uphillPowerBonus *
+        FIXED_TIMESTEP;
       const eccPos = this.localToWorld(this.localOffset[0] * 0.12, this.localOffset[1] * 0.12);
+      const slopeLiftY = aimUphill > 0.02 ? Math.min(0.32, aimUphill * 1.35) * thrustStep : 0;
       this.body.applyImpulseAtPoint(
-        { x: dirX * thrustStep, y: this.zone === 'ramp' ? thrustStep * 0.14 : 0, z: dirZ * thrustStep },
+        { x: dirX * thrustStep, y: slopeLiftY, z: dirZ * thrustStep },
         { x: eccPos[0], y: raftPos.y, z: eccPos[2] },
         true
       );
 
-      this.gasEnergy = Math.max(0, this.gasEnergy - FIXED_TIMESTEP / Math.max(0.4, tuning.maxFartHoldSeconds));
+      // Tier-weighted gas consumption (Tier 1 sips softly, Tier 3 drinks faster; 2x tank gives ~5.1s average!)
+      const drainMult = 0.72 + u12 * 0.28 + u23 * 0.34;
+      this.gasEnergy = Math.max(
+        0,
+        this.gasEnergy - (FIXED_TIMESTEP * drainMult) / Math.max(0.4, tuning.maxFartHoldSeconds)
+      );
       this.jetPuffTimer -= FIXED_TIMESTEP;
       if (this.jetPuffTimer <= 0) {
         this.jetPuffTimer = FART_LIMITS.jetPuffInterval;
@@ -259,7 +314,7 @@ export class RaftPhysics {
           type: 'fart_jet_puff',
           position: worldPos,
           aimAngle: this.aimAngle,
-          intensity: 0.65 + (1 - this.gasEnergy) * 0.45,
+          intensity: 0.46 + this.thrustLevel * 0.84,
           color: profile.palette.fartPrimary,
         });
       }
@@ -268,15 +323,19 @@ export class RaftPhysics {
         this.triggerGasEmptyAutoStop(tuning, emit);
       }
     } else {
-      // Passive gas tank recovery over time when not farting!
+      // Passive gas tank recovery & smooth spool-down when releasing fart!
       this.isFarting = false;
+      this.fartHoldDuration = Math.max(0, this.fartHoldDuration - FIXED_TIMESTEP * 4.5);
+      this.smoothedThrustFactor += (0.48 - this.smoothedThrustFactor) * Math.min(1, FIXED_TIMESTEP * 7.5);
+      this.thrustLevel = Math.max(0, this.thrustLevel - FIXED_TIMESTEP * 5.0);
+      this.thrustTier = 0;
       this.jetPuffTimer = 0;
       const regen = tuning.gasRegenRate * (this.exhausted ? 0.92 : 1.0);
       this.gasEnergy = Math.min(1.0, this.gasEnergy + regen * FIXED_TIMESTEP);
 
       if (
         this.exhausted &&
-        ((!input.farting && this.gasEnergy >= FART_LIMITS.exhaustRecoverThreshold) || this.gasEnergy >= 0.45)
+        ((!input.farting && this.gasEnergy >= FART_LIMITS.exhaustRecoverThreshold) || this.gasEnergy >= 0.42)
       ) {
         this.exhausted = false;
       }
@@ -286,6 +345,10 @@ export class RaftPhysics {
   private triggerGasEmptyAutoStop(tuning: TuningConfig, emit: EventEmitter): void {
     this.gasEnergy = 0;
     this.isFarting = false;
+    this.fartHoldDuration = 0;
+    this.smoothedThrustFactor = 0.48;
+    this.thrustLevel = 0;
+    this.thrustTier = 0;
     this.exhausted = true;
     this.blastStretchTimer = 0.22;
 
@@ -398,21 +461,22 @@ export class RaftPhysics {
   }
 
   /**
-   * Playful bouncy rebound off Giant Inflatable Rubber Duck Floats (solid collision, never shatters ice!).
+   * Playful bouncy nudge off Heavy Pushable Giant Inflatable Rubber Duck Floats (never shatters ice!).
+   * Kept modest so Rapier's dynamic rigid-body collision transfers clear weighty push into the giant duck!
    */
   applyDuckBounce(duckPos: [number, number, number], emit: EventEmitter): void {
     if (this.isShattered() || this.duckBounceCooldown > 0) return;
-    this.duckBounceCooldown = 0.25;
+    this.duckBounceCooldown = 0.28;
     const p = this.body.translation();
     const dx = p.x - duckPos[0];
     const dz = p.z - duckPos[2];
     const len = Math.hypot(dx, dz) || 1;
-    this.body.applyImpulse({ x: (dx / len) * 16.5, y: 0.4, z: (dz / len) * 16.5 }, true);
+    this.body.applyImpulse({ x: (dx / len) * 5.5, y: 0.24, z: (dz / len) * 5.5 }, true);
     emit({
       type: 'duck_bounce',
       position: [...duckPos],
-      intensity: 0.8,
-      callout: '🦆 咚！弹到巨型充气大黄鸭啦！',
+      intensity: 0.72,
+      callout: '🦆 咚！推着巨型充气大黄鸭漂起来啦！',
     });
   }
 
@@ -618,6 +682,7 @@ export class RaftPhysics {
     const sFwd = this.level.spline.sampleAtS(Math.min(this.level.spline.totalLength, proj.s + 4.0));
     const ds = Math.max(1.0, sFwd.s - sBack.s);
     const slopeDyDs = (sFwd.y - sBack.y) / ds;
+    this.slopeDyDs = info.zone === 'broken_sea' ? 0 : slopeDyDs;
 
     // Clamped purely visual slope pitch (±14°) so steep rollercoasters look awesome while NEVER flipping!
     const targetPitch = info.zone === 'broken_sea' ? 0 : Math.max(-0.24, Math.min(0.24, Math.atan(slopeDyDs)));
@@ -652,12 +717,27 @@ export class RaftPhysics {
       const waveY = getWaterWaveHeight(pos.x, pos.z, elapsedTime) * 0.36;
       let targetCenterY = Math.max(0.4, waveY + 0.42);
 
-      // Pre-shore smooth lift: approaching solid ice ahead or behind smoothly lifts raft flush above shore height!
+      // Pre-shore smooth lift: approaching solid ice ahead or behind (including Donut Ring waterway exit!)
+      // smoothly lifts raft flush above shore height while letting it bob freely in mid-water!
       const lookFwd = this.level.spline.sampleAtS(Math.min(this.level.spline.totalLength, proj.s + 7.5));
       const lookBack = this.level.spline.sampleAtS(Math.max(0, proj.s - 7.5));
-      if (lookFwd.zone !== 'broken_sea') {
+      const fwdLat = Math.max(-lookFwd.halfWidth + 2.0, Math.min(lookFwd.halfWidth - 2.0, proj.lateralOffset));
+      const backLat = Math.max(-lookBack.halfWidth + 2.0, Math.min(lookBack.halfWidth - 2.0, proj.lateralOffset));
+      const fwdZone = getZoneAtPosition(
+        this.level,
+        lookFwd.x + lookFwd.nx * fwdLat,
+        lookFwd.z + lookFwd.nz * fwdLat,
+        pos.y
+      ).zone;
+      const backZone = getZoneAtPosition(
+        this.level,
+        lookBack.x + lookBack.nx * backLat,
+        lookBack.z + lookBack.nz * backLat,
+        pos.y
+      ).zone;
+      if (fwdZone !== 'broken_sea') {
         targetCenterY = Math.max(targetCenterY, lookFwd.y + 0.48);
-      } else if (lookBack.zone !== 'broken_sea') {
+      } else if (backZone !== 'broken_sea') {
         targetCenterY = Math.max(targetCenterY, lookBack.y + 0.48);
       }
 
@@ -677,24 +757,39 @@ export class RaftPhysics {
       this.body.setLinearDamping(info.zone === 'pure_ice' ? tuning.pureIceLinearDamping : zoneCfg.linearDamping);
       this.body.setAngularDamping(zoneCfg.angularDamping);
 
-      // Smooth upward glide lift whenever entering solid ice from open water so underside never catches!
-      const expectedCenterY = proj.sample.y + 0.42;
-      if (pos.y < expectedCenterY - 0.05 && pos.y > expectedCenterY - 1.3) {
-        const liftAccel = Math.min(64.0, 22.0 + (expectedCenterY - pos.y) * 44.0 - vel.y * 8.0);
+      // Smooth upward glide lift ONLY when actually emerging from below ice deck (water -> ice transition!),
+      // NEVER firing while resting normally at y ~ 0.368m on solid ice (prevents micro-hop twitching!).
+      const expectedCenterY = proj.sample.y + 0.4;
+      if (pos.y < proj.sample.y + 0.28 && pos.y > expectedCenterY - 1.3) {
+        const liftAccel = Math.min(60.0, 22.0 + (expectedCenterY - pos.y) * 42.0 - vel.y * 8.0);
         if (liftAccel > 0) {
           this.body.applyImpulse({ x: 0, y: liftAccel * mass * FIXED_TIMESTEP, z: 0 }, true);
         }
       }
 
-      // Steep Rollercoaster Climb Assist & Giant Downhill Mega-Slide Gravity Boost!
+      // Slope Dynamics: Uphill traction assist (both climbing forward AND reverse-thrusting uphill on moderate slopes!)
+      // plus thrilling downhill gravity surge ONLY when coasting/accelerating downhill (never fights reverse braking!)
+      const dirX = -Math.sin(this.aimAngle);
+      const dirZ = -Math.cos(this.aimAngle);
+      const aimAlongTrack = dirX * proj.sample.tx + dirZ * proj.sample.tz;
+      const aimUphill = aimAlongTrack * slopeDyDs;
       const fwdDot = vel.x * proj.sample.tx + vel.z * proj.sample.tz;
-      if (slopeDyDs > 0.045 && (this.isFarting || fwdDot > 0.5)) {
-        // Uphill traction assist so steep +7.6m / +9.4m climbs climb smoothly when spraying fart!
-        const assist = (10.5 + slopeDyDs * 48) * FIXED_TIMESTEP;
+
+      if (this.isFarting && aimUphill > 0.02) {
+        // Uphill traction along whichever direction goes UP the slope (supports both climbing & reverse-pushing!)
+        const upSign = slopeDyDs >= 0 ? 1 : -1;
+        const tierBoost = 0.72 + this.smoothedThrustFactor * 0.62;
+        const assist = (9.5 + Math.abs(slopeDyDs) * 52) * tierBoost * FIXED_TIMESTEP;
+        this.body.applyImpulse(
+          { x: proj.sample.tx * upSign * assist, y: 0, z: proj.sample.tz * upSign * assist },
+          true
+        );
+      } else if (slopeDyDs > 0.045 && fwdDot > 0.5) {
+        const assist = (6.0 + slopeDyDs * 26) * FIXED_TIMESTEP;
         this.body.applyImpulse({ x: proj.sample.tx * assist, y: 0, z: proj.sample.tz * assist }, true);
       } else if (slopeDyDs < -0.045) {
-        // Exhilarating downhill gravity surge down the Giant Mega-Slides!
-        const gravBoost = Math.min(24, -slopeDyDs * 76) * FIXED_TIMESTEP;
+        // Exhilarating downhill gravity surge when coasting/speeding downhill (yields cleanly to reverse thrust!)
+        const gravBoost = Math.min(18, -slopeDyDs * 52) * FIXED_TIMESTEP;
         this.body.applyImpulse({ x: proj.sample.tx * gravBoost, y: 0, z: proj.sample.tz * gravBoost }, true);
       }
     }
@@ -744,6 +839,8 @@ export class RaftPhysics {
       aimAngle: this.aimAngle,
       isFarting: this.isFarting,
       gasEnergy: this.gasEnergy,
+      thrustLevel: this.thrustLevel,
+      thrustTier: this.thrustTier,
       exhausted: this.exhausted,
       blastStretchTimer: this.blastStretchTimer,
       failureReason: this.failureReason,

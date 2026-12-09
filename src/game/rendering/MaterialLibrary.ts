@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 
 let cachedVinylBump: THREE.CanvasTexture | null = null;
-let cachedKnitBump: THREE.CanvasTexture | null = null;
 let cachedBrushedNormal: THREE.CanvasTexture | null = null;
 let cachedBrushedRough: THREE.CanvasTexture | null = null;
 let cachedIceAlbedo: THREE.CanvasTexture | null = null;
@@ -30,7 +29,9 @@ export function disposeObject3DResources(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments) {
       const m = obj as THREE.Mesh;
-      m.geometry?.dispose();
+      if (m.geometry && !m.geometry.userData?.sharedCached) {
+        m.geometry.dispose();
+      }
       const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
       for (const mat of mats) {
         if (mat && !mat.userData?.sharedCached) {
@@ -169,36 +170,6 @@ export function getSoftVinylBumpMap(): THREE.CanvasTexture {
 }
 
 /**
- * Woven wool cable-knit bump map for polar bear scarf & cozy winter fabric accents.
- */
-function getKnitBumpMap(): THREE.CanvasTexture {
-  if (cachedKnitBump) return cachedKnitBump;
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#707070';
-  ctx.fillRect(0, 0, size, size);
-  ctx.strokeStyle = '#d8d8d8';
-  ctx.lineWidth = 4;
-  for (let y = 0; y < size; y += 16) {
-    for (let x = 0; x < size; x += 16) {
-      ctx.beginPath();
-      ctx.moveTo(x + 2, y + 14);
-      ctx.lineTo(x + 8, y + 2);
-      ctx.lineTo(x + 14, y + 14);
-      ctx.stroke();
-    }
-  }
-  cachedKnitBump = new THREE.CanvasTexture(canvas);
-  cachedKnitBump.wrapS = THREE.RepeatWrapping;
-  cachedKnitBump.wrapT = THREE.RepeatWrapping;
-  cachedKnitBump.repeat.set(4, 2);
-  return cachedKnitBump;
-}
-
-/**
  * Collector-toy Soft-Vinyl / Sofubi PBR material with cached shader reuse for non-mutated variants!
  */
 export function createSoftVinylMaterial(
@@ -299,30 +270,6 @@ export function createToyMetalMaterial(color = 0xf4d35e): THREE.MeshPhysicalMate
     clearcoat: 0.35,
     clearcoatRoughness: 0.14,
     envMapIntensity: 1.75,
-  });
-  return registerSharedMaterial(key, mat);
-}
-
-/**
- * Cozy textured cable-knit candy fabric material for scarves & winter accessories.
- */
-export function createKnitCandyMaterial(primaryHex: string, secondaryHex = '#ffffff'): THREE.MeshPhysicalMaterial {
-  const key = `knit_${primaryHex}_${secondaryHex}`;
-  const hit = cachedStaticMaterials.get(key);
-  if (hit) return hit as THREE.MeshPhysicalMaterial;
-
-  const tex = createCandyStripeTexture(primaryHex, secondaryHex, 5);
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: tex,
-    bumpMap: getKnitBumpMap(),
-    bumpScale: 0.028,
-    roughness: 0.78,
-    metalness: 0.0,
-    sheen: 0.85,
-    sheenRoughness: 0.6,
-    sheenColor: new THREE.Color(0xfff1f5),
-    clearcoat: 0.05,
   });
   return registerSharedMaterial(key, mat);
 }

@@ -43,13 +43,6 @@ export interface SmallIceSpec {
   radius: number;
 }
 
-export interface ThinIceTileSpec {
-  id: string;
-  position: [number, number, number];
-  halfExtents: [number, number, number];
-  rotationY: number;
-}
-
 export interface BuoyMineSpec {
   id: string;
   position: [number, number, number];
@@ -138,18 +131,20 @@ export interface ArchSpec {
   textHex: string;
 }
 
+export type ScenicPropKind =
+  | 'giant_popsicle'
+  | 'gummy_fruit_cube'
+  | 'polar_igloo'
+  | 'candy_lighthouse'
+  | 'beach_umbrella'
+  | 'giant_duck_float'
+  | 'polar_pancake_floe'
+  | 'polar_ice_crystals'
+  | 'polar_snowman';
+
 export interface ScenicPropSpec {
   id: string;
-  kind:
-    | 'giant_popsicle'
-    | 'gummy_fruit_cube'
-    | 'polar_igloo'
-    | 'candy_lighthouse'
-    | 'beach_umbrella'
-    | 'giant_duck_float'
-    | 'polar_pancake_floe'
-    | 'polar_ice_crystals'
-    | 'polar_snowman';
+  kind: ScenicPropKind;
   position: [number, number, number];
   rotationY: number;
   scale: number;
@@ -170,7 +165,6 @@ export interface LevelDefinition {
   finishArch: ArchSpec;
   icebergs: IcebergSpec[];
   smallIce: SmallIceSpec[];
-  thinIceTiles: ThinIceTileSpec[];
   mines: BuoyMineSpec[];
   sweepers: SweeperSpec[];
   pendulums: PendulumSpec[];

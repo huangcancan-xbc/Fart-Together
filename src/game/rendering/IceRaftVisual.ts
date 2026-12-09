@@ -1,13 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RaftSimState } from '../../types/game';
 import { RAFT_HEIGHT, RAFT_RADIUS } from '../config/constants';
 import {
   createCandyGummyMaterial,
   createCrystalIceMaterial,
-  createInflatableMaterial,
-  createSoftVinylMaterial,
-  createToyMetalMaterial,
   disposeObject3DResources,
 } from './MaterialLibrary';
 
@@ -21,9 +17,10 @@ export interface IceRaftVisual {
 }
 
 /**
- * Builds ONE single monolithic sculpted octagonal Optical-Glass Crystal Ice Block
- * (IOR 1.31 + dispersion, deep turquoise submerged glacier keel, frosted snow cushion deck,
- * brushed brass cleats & candy-striped rescue bumper cord). One-hit shatter -> respawns fresh!
+ * Pure monolithic sculpted Optical-Glass Crystal Ice Block (zero ropes, cleats, or ornaments!):
+ * - Faceted organic 10-sided glacial slab with IOR 1.31 optical refraction & frost luster
+ * - Translucent inner glacial frost core for crisp crystalline depth
+ * - Deep sapphire submerged keel refracting visibly beneath the two-pass turquoise ocean
  */
 export function createIceRaftVisual(): IceRaftVisual {
   const root = new THREE.Group();
@@ -46,22 +43,40 @@ export function createIceRaftVisual(): IceRaftVisual {
   }
   shape.closePath();
 
-  // Main monolithic refracting optical-glass ice slab!
+  // Main monolithic refracting optical-glass crystal ice slab
   const slabGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: RAFT_HEIGHT * 0.78,
+    depth: RAFT_HEIGHT * 0.8,
     bevelEnabled: true,
     bevelThickness: 0.14,
     bevelSize: 0.12,
     bevelSegments: 3,
   });
   slabGeo.rotateX(Math.PI / 2);
-  slabGeo.translate(0, RAFT_HEIGHT * 0.36, 0);
+  slabGeo.translate(0, RAFT_HEIGHT * 0.38, 0);
 
   const slabMat = createCrystalIceMaterial(0x7be0ff, { opticalGlass: true, unique: true });
   const slabMesh = new THREE.Mesh(slabGeo, slabMat);
   slabMesh.castShadow = true;
   slabMesh.receiveShadow = true;
   blockGroup.add(slabMesh);
+
+  // Subtle internal crystalline frost core visible through the optical-glass ice top (pure ice look!)
+  const coreGeo = new THREE.ExtrudeGeometry(shape, {
+    depth: RAFT_HEIGHT * 0.34,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.06,
+    bevelSegments: 2,
+  });
+  coreGeo.rotateX(Math.PI / 2);
+  coreGeo.scale(0.82, 1, 0.82);
+  coreGeo.translate(0, RAFT_HEIGHT * 0.24, 0);
+  const coreMesh = new THREE.Mesh(
+    coreGeo,
+    createCrystalIceMaterial(0xd8f8ff, { opacity: 0.55, emissiveIntensity: 0.14 })
+  );
+  coreMesh.receiveShadow = true;
+  blockGroup.add(coreMesh);
 
   // Deep underwater sapphire glacial keel visibly refracting through clear turquoise water!
   const keel = new THREE.Mesh(
@@ -70,57 +85,6 @@ export function createIceRaftVisual(): IceRaftVisual {
   );
   keel.position.y = -0.44;
   blockGroup.add(keel);
-
-  // Soft pillowy frosted snow top deck cushion
-  const snowGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.08,
-    bevelEnabled: true,
-    bevelThickness: 0.06,
-    bevelSize: 0.05,
-    bevelSegments: 3,
-  });
-  snowGeo.rotateX(Math.PI / 2);
-  snowGeo.scale(0.84, 1, 0.84);
-  snowGeo.translate(0, RAFT_HEIGHT * 0.48, 0);
-  const snowDeck = new THREE.Mesh(
-    snowGeo,
-    createSoftVinylMaterial(0xf7feff, { roughness: 0.4, clearcoat: 0.34, sheen: 0.75 })
-  );
-  snowDeck.receiveShadow = true;
-  blockGroup.add(snowDeck);
-
-  // Glossy candy-striped perimeter bumper rope hugging the ice block
-  const bumperCord = new THREE.Mesh(
-    new THREE.TorusGeometry(RAFT_RADIUS * 0.96, 0.085, 10, 36),
-    createInflatableMaterial('#ff476f', '#ffffff', 8, 1)
-  );
-  bumperCord.rotation.x = Math.PI / 2;
-  bumperCord.position.y = 0.14;
-  blockGroup.add(bumperCord);
-
-  // 4 brushed anisotropic brass mooring cleats merged into 1 draw call
-  const metalMat = createToyMetalMaterial(0xfbbf24);
-  const cleatGeos: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
-    const cg = new THREE.TorusGeometry(0.13, 0.036, 8, 14);
-    cg.rotateY(-a);
-    cg.translate(Math.cos(a) * (RAFT_RADIUS * 0.78), 0.38, Math.sin(a) * (RAFT_RADIUS * 0.78));
-    cleatGeos.push(cg);
-  }
-  const mergedCleats = mergeGeometries(cleatGeos, false)!;
-  cleatGeos.forEach((x) => x.dispose());
-  blockGroup.add(new THREE.Mesh(mergedCleats, metalMat));
-
-  // Cute mini candy-striped rescue lifebuoy mounted on the front bow (-Z)
-  const miniBuoy = new THREE.Mesh(
-    new THREE.TorusGeometry(0.26, 0.09, 12, 20),
-    createInflatableMaterial('#ff476f', '#ffffff', 4, 1)
-  );
-  miniBuoy.position.set(0, 0.38, -RAFT_RADIUS * 0.94);
-  miniBuoy.rotation.x = 0.72;
-  miniBuoy.castShadow = true;
-  blockGroup.add(miniBuoy);
 
   // Delicate translucent sea-spray foam halo when floating in ponds & Crystal Lake
   const foamRing = new THREE.Mesh(
@@ -165,8 +129,8 @@ export function updateIceRaftVisual(
   );
 
   // Subtle purely visual buoyancy sway & rollercoaster slope hugging (never flips!)
-  const seaSway = state.zone === 'broken_sea' ? Math.sin(time * 2.6) * 0.048 : 0;
-  const seaRoll = state.zone === 'broken_sea' ? Math.cos(time * 2.1) * 0.042 : 0;
+  const seaSway = state.zone === 'broken_sea' ? Math.sin(time * 2.4) * 0.04 : 0;
+  const seaRoll = state.zone === 'broken_sea' ? Math.cos(time * 1.9) * 0.036 : 0;
   visual.tiltGroup.rotation.x = state.slopePitch + seaSway;
   visual.tiltGroup.rotation.z = seaRoll;
 
@@ -180,9 +144,8 @@ export function updateIceRaftVisual(
 
   visual.foamRing.visible = state.zone === 'broken_sea';
   if (visual.foamRing.visible) {
-    // Keep foam ring pinned cleanly onto the turquoise water surface (mean y=-0.30) regardless of buoyant heave!
     visual.foamRing.position.y = -0.26 - state.position[1];
-    const pulse = 1 + Math.sin(time * 5.2) * 0.06;
+    const pulse = 1 + Math.sin(time * 4.8) * 0.05;
     visual.foamRing.scale.set(pulse, pulse, 1);
   }
 }

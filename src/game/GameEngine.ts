@@ -14,6 +14,7 @@ import {
 import { ANIMAL_PROFILES } from './config/animals';
 import { DEFAULT_TUNING, FIXED_TIMESTEP } from './config/constants';
 import { getModeModule } from './config/modes';
+import { modelAssets } from './assets/ModelAssetManager';
 import { SoundEngine } from './audio/SoundEngine';
 import { InputController } from './input/InputController';
 import { LevelDefinition } from './level/LevelTypes';
@@ -56,6 +57,9 @@ export interface OmGameBridge {
     tick: number;
     backend: string;
     webgpuAvailable: boolean;
+    modelsLoaded: number;
+    modelsFailed: number;
+    modelsTotal: number;
   };
   sendAction: (action: string, payload?: Record<string, unknown>) => void;
   runSelfTests: () => { passed: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }> };
@@ -140,6 +144,9 @@ export class GameEngine {
     this.level = getModeModule(this.modeId).createLevel();
 
     this.initRendererAndScene();
+    // Kick off priority-tiered GLB preloading (Lobby immediate, Course staggered in background, non-active heroes on-demand)
+    modelAssets.preloadPriority('lobby');
+    modelAssets.preloadPriority('course_near');
     this.input.attach(this.container);
     this.input.setLobbyDragMode(true);
     window.addEventListener('resize', this.handleResize);
@@ -185,7 +192,7 @@ export class GameEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.4, 560);
+    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.4, 760);
     this.camCtrl = new CameraController(this.camera, this.level.startPosition);
 
     this.lighting = createSceneLighting(this.scene, this.renderer);
@@ -363,7 +370,6 @@ export class GameEngine {
       this.vfx.root.visible = false;
       this.raftVis.slabMesh.visible = false;
       this.animalVis.freezeCube.visible = false;
-      this.obstacleVis.setTransmissiveVisible(false);
       this.renderer.shadowMap.autoUpdate = false;
 
       this.renderer.setRenderTarget(this.refractionRT);
@@ -372,7 +378,6 @@ export class GameEngine {
       this.renderer.setRenderTarget(null);
 
       this.renderer.shadowMap.autoUpdate = prevShadowAuto;
-      this.obstacleVis.setTransmissiveVisible(true);
       this.animalVis.freezeCube.visible = prevFreezeVis;
       this.raftVis.slabMesh.visible = prevSlabVis;
       this.vfx.root.visible = true;
@@ -418,6 +423,8 @@ export class GameEngine {
       aimAngle: Math.PI - 0.22 + Math.sin(t * 0.9) * 0.24,
       isFarting: false,
       gasEnergy: 1.0,
+      thrustLevel: 0,
+      thrustTier: 0,
       exhausted: false,
       blastStretchTimer: 0,
       failureReason: null,
@@ -459,6 +466,24 @@ export class GameEngine {
         quaternion: [0, 0, 0, 1] as [number, number, number, number],
         stateValue: 0,
       })),
+      ...this.level.scenicProps
+        .filter((p) => p.kind === 'giant_duck_float')
+        .map((d) => ({
+          id: d.id,
+          kind: 'rubber_duck' as const,
+          position: [
+            d.position[0],
+            d.position[1] + Math.sin(t * 2.1 + d.rotationY * 3) * 0.1,
+            d.position[2],
+          ] as [number, number, number],
+          quaternion: [0, Math.sin(d.rotationY * 0.5), 0, Math.cos(d.rotationY * 0.5)] as [
+            number,
+            number,
+            number,
+            number,
+          ],
+          stateValue: d.scale,
+        })),
       ...this.level.checkpoints.map((cp) => ({
         id: cp.id,
         kind: 'checkpoint' as const,
@@ -470,7 +495,7 @@ export class GameEngine {
     ];
 
     updateIceRaftVisual(this.raftVis, previewRaft, t, 0);
-    updateAnimalVisual(this.animalVis, previewPlayer, t, 0);
+    updateAnimalVisual(this.animalVis, previewPlayer, t, 0, dt);
     this.animalVis.aimGuide.visible = false;
     this.obstacleVis.update(t, previewObs, []);
     this.scenery.update(t, dt);
@@ -527,7 +552,7 @@ export class GameEngine {
     }
 
     updateIceRaftVisual(this.raftVis, snap.raft, snap.elapsedTime, snap.player.invulnTimer);
-    updateAnimalVisual(this.animalVis, snap.player, snap.elapsedTime, snap.raft.speed);
+    updateAnimalVisual(this.animalVis, snap.player, snap.elapsedTime, snap.raft.speed, dt);
     this.obstacleVis.update(snap.elapsedTime, snap.obstacles, snap.poops);
     this.scenery.update(snap.elapsedTime, dt);
 
@@ -557,7 +582,7 @@ export class GameEngine {
     this.waterWakeTimer += dt;
     if (!snap.raft.shattered) {
       if (
-        (snap.raft.zone === 'pure_ice' || snap.raft.zone === 'thin_ice' || snap.raft.zone === 'ramp') &&
+        (snap.raft.zone === 'pure_ice' || snap.raft.zone === 'ramp') &&
         snap.raft.speed > 2.4 &&
         this.scratchTimer >= 0.09
       ) {
@@ -637,10 +662,12 @@ export class GameEngine {
           this.sound.playTapFart();
           this.camCtrl.addTrauma(0.11, 1.8);
           break;
-        case 'fart_jet_puff':
-          this.vfx.spawnContinuousFartJet(ev.position, ev.aimAngle ?? 0, ev.color ?? '#84cc16', ev.intensity ?? 0.85);
-          this.camCtrl.addTrauma(0.035, 0.45);
+        case 'fart_jet_puff': {
+          const inten = ev.intensity ?? 0.85;
+          this.vfx.spawnContinuousFartJet(ev.position, ev.aimAngle ?? 0, ev.color ?? '#84cc16', inten);
+          this.camCtrl.addTrauma(0.018 + inten * 0.03, 0.2 + inten * 0.65);
           break;
+        }
         case 'fart_exhausted':
           this.sound.playFartExhausted();
           this.camCtrl.addTrauma(0.24, 0);
@@ -693,7 +720,7 @@ export class GameEngine {
           this.camCtrl.addTrauma(0.12, 0);
           break;
         case 'spike_hit':
-          this.vfx.spawnPickupBurst(ev.position, 0xd946ef);
+          this.vfx.spawnPickupBurst(ev.position, 0xff295c);
           this.camCtrl.addTrauma(0.55, 0);
           break;
         case 'wildlife_hit':
@@ -706,14 +733,6 @@ export class GameEngine {
           break;
         case 'respawned':
           this.vfx.spawnPickupBurst(ev.position, 0x38bdf8);
-          break;
-        case 'thin_ice_crack':
-          this.sound.playIceCrack();
-          break;
-        case 'thin_ice_collapse':
-          this.sound.playSplash();
-          this.vfx.spawnWaterSplash(ev.position, 1.15);
-          this.scenery.triggerWaterImpulse(ev.position[0], ev.position[2], this.latestSnapshot?.elapsedTime ?? 0, 1.05);
           break;
         case 'orca_leap':
           this.sound.playSplash();
@@ -751,15 +770,21 @@ export class GameEngine {
           poopCount: snap ? snap.stats.poopCount : 0,
         };
       },
-      getStats: () => ({
-        fps: Math.round(this.smoothedFps),
-        drawCalls: this.renderer?.info.render.calls ?? 0,
-        triangles: this.renderer?.info.render.triangles ?? 0,
-        entities: this.scene?.children.length ?? 0,
-        tick: this.latestSnapshot?.tick ?? 0,
-        backend: this.renderer?.capabilities.isWebGL2 ? 'webgl2-hdr-composer' : 'webgl1-hdr-composer',
-        webgpuAvailable: typeof navigator !== 'undefined' && 'gpu' in navigator,
-      }),
+      getStats: () => {
+        const mStats = modelAssets.getStats();
+        return {
+          fps: Math.round(this.smoothedFps),
+          drawCalls: this.renderer?.info.render.calls ?? 0,
+          triangles: this.renderer?.info.render.triangles ?? 0,
+          entities: this.scene?.children.length ?? 0,
+          tick: this.latestSnapshot?.tick ?? 0,
+          backend: this.renderer?.capabilities.isWebGL2 ? 'webgl2-hdr-composer' : 'webgl1-hdr-composer',
+          webgpuAvailable: typeof navigator !== 'undefined' && 'gpu' in navigator,
+          modelsLoaded: mStats.loadedCount,
+          modelsFailed: mStats.failedCount,
+          modelsTotal: mStats.totalManifest,
+        };
+      },
       sendAction: (action: string, payload?: Record<string, unknown>) => {
         if (action === 'start') {
           const anim = (payload?.animalId as AnimalId | undefined) ?? this.animalId;

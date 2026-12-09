@@ -197,7 +197,7 @@ export class PhysicsWorld {
 
     const raftPos = this.raft.getPosition();
     const raftS = this.level.spline.project(raftPos[0], raftPos[2]).s;
-    const obsResult = this.obstacles.step(this.elapsedTime, raftPos, raftS, emit);
+    const obsResult = this.obstacles.step(this.elapsedTime, raftS, emit);
 
     if (this.phase === 'playing' && !this.raft.isShattered()) {
       if (obsResult.reachedCheckpoint && obsResult.reachedCheckpoint.index > this.activeCheckpointIndex) {
@@ -207,9 +207,6 @@ export class PhysicsWorld {
           position: [...obsResult.reachedCheckpoint.position],
           callout: `🚩 到达检查点 ${obsResult.reachedCheckpoint.label}/${this.level.checkpoints.length}！已保存复活点！`,
         });
-      }
-      if (obsResult.thinIceCollapsedUnderRaft) {
-        this.raft.shatterOnHazard(raftPos, emit, '💥 薄冰塌陷落水啦！即将回检查点复活...', undefined, 'water');
       }
     }
 
