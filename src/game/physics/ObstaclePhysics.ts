@@ -56,6 +56,8 @@ interface OrcaRuntime {
   period: number;
   phaseOffset: number;
   wasAirborne: boolean;
+  /** 0 = deep underwater, 1 = ocean breach takeoff at startPos, 2 = airborne over road, 3 = ocean plunge at endPos. */
+  phaseState: 0 | 1 | 2 | 3;
 }
 
 interface MineRuntime {
@@ -397,13 +399,15 @@ export class ObstaclePhysics {
       });
     }
 
-    // 5. Cross-Road Parabolic Arc-Leaping Orcas
+    // 5. Strictly Outer-Sea-to-Outer-Sea Parabolic Arc-Leaping Orcas
     for (const o of this.level.orcas) {
       const body = world.createRigidBody(
-        RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(o.startPos[0], -3.6, o.startPos[2])
+        RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(o.startPos[0], -5.2, o.startPos[2])
       );
       const col = world.createCollider(
-        RAPIER.ColliderDesc.capsule(1.1, o.radius * 0.45).setRestitution(0.95),
+        RAPIER.ColliderDesc.capsule(1.38, o.radius * 0.48)
+          .setTranslation(0, -0.58, 0)
+          .setRestitution(0.95),
         body
       );
       this.orcas.push({
@@ -415,6 +419,7 @@ export class ObstaclePhysics {
         period: o.period,
         phaseOffset: o.phaseOffset,
         wasAirborne: false,
+        phaseState: 0,
       });
       this.colliderMap.set(col.handle, {
         kind: 'orca',
@@ -680,42 +685,66 @@ export class ObstaclePhysics {
   } {
     let reachedCheckpoint: CheckpointSpec | null = null;
 
-    // 1. Ocean-to-Ocean Parabolic Arc-Leaping Orcas (launch from outside sea, vault over rails, splash back into sea!)
+    // 1. Strictly Outer-Sea-to-Outer-Sea Parabolic Arc-Leaping Orcas:
+    //    Phase A: Vertical-ish surge from deep ocean strictly OUTSIDE startPos (never toward road!)
+    //    Phase B: High-shouldered C1 parabolic vault cleanly OVER both candy rails & road (startPos -> endPos)
+    //    Phase C: Clean dive into deep ocean strictly OUTSIDE endPos!
     for (const orca of this.orcas) {
       const cycle = ((elapsedTime + orca.phaseOffset) % orca.period) / orca.period;
       const dxSpan = orca.endPos[0] - orca.startPos[0];
       const dzSpan = orca.endPos[2] - orca.startPos[2];
+      const horizSpan = Math.hypot(dxSpan, dzSpan) || 1;
+      const dirX = dxSpan / horizSpan;
+      const dirZ = dzSpan / horizSpan;
       const yaw = Math.atan2(-dxSpan, -dzSpan);
 
       let x = orca.startPos[0];
-      let y = -3.8;
+      let y = -5.2;
       let z = orca.startPos[2];
       let pitch = 0;
       let airborne = false;
+      let phaseState: 0 | 1 | 2 | 3 = 0;
 
-      if (cycle >= 0.42 && cycle <= 0.90) {
-        const u = (cycle - 0.42) / 0.48;
-        x = orca.startPos[0] + dxSpan * u;
-        z = orca.startPos[2] + dzSpan * u;
-        const baseY = orca.startPos[1] + (orca.endPos[1] - orca.startPos[1]) * u;
-        const launchDepth = 2.0;
-        const liftSpan = orca.arcHeight + launchDepth;
-        const sinU = Math.max(0.0005, Math.sin(u * Math.PI));
-        const archShape = Math.pow(sinU, 0.78);
-        y = baseY - launchDepth + archShape * liftSpan;
-
-        const horizSpan = Math.hypot(dxSpan, dzSpan) || 1;
-        const dyDu = 0.78 * Math.pow(sinU, -0.22) * Math.cos(u * Math.PI) * Math.PI * liftSpan;
-        pitch = Math.max(-1.05, Math.min(1.05, Math.atan2(dyDu, horizSpan)));
-        airborne = y > baseY - 0.15;
+      if (cycle >= 0.36 && cycle <= 0.94) {
+        const t = (cycle - 0.36) / 0.58;
+        if (t < 0.12) {
+          // Phase A: Underwater launch surge strictly outside startPos -> emerges RIGHT at startPos!
+          const p = t / 0.12;
+          const rem = 1 - p;
+          x = orca.startPos[0] - dirX * rem * 2.2;
+          z = orca.startPos[2] - dirZ * rem * 2.2;
+          y = -0.32 - rem * rem * 3.8;
+          pitch = 1.05;
+          phaseState = p > 0.45 ? 1 : 0;
+        } else if (t <= 0.88) {
+          // Phase B: High-shouldered airborne parabolic vault strictly from startPos (u=0) to endPos (u=1)!
+          const u = (t - 0.12) / 0.76;
+          x = orca.startPos[0] + dxSpan * u;
+          z = orca.startPos[2] + dzSpan * u;
+          const sinU = Math.max(0.0005, Math.sin(u * Math.PI));
+          y = -0.32 + Math.pow(sinU, 0.52) * orca.arcHeight;
+          const dyDu = 0.52 * Math.pow(sinU, -0.48) * Math.cos(u * Math.PI) * Math.PI * orca.arcHeight;
+          pitch = Math.max(-1.05, Math.min(1.05, Math.atan2(dyDu, horizSpan)));
+          airborne = true;
+          phaseState = u < 0.16 ? 1 : u > 0.84 ? 3 : 2;
+        } else {
+          // Phase C: Clean underwater plunge strictly past endPos into deep open ocean!
+          const p = (t - 0.88) / 0.12;
+          x = orca.endPos[0] + dirX * p * 2.2;
+          z = orca.endPos[2] + dirZ * p * 2.2;
+          y = -0.32 - p * p * 3.8;
+          pitch = -1.05;
+          phaseState = p < 0.65 ? 3 : 0;
+        }
       }
 
       if (airborne && !orca.wasAirborne) {
-        emit({ type: 'orca_leap', position: [x, -0.18, z] });
+        emit({ type: 'orca_leap', position: [orca.startPos[0], -0.22, orca.startPos[2]] });
       } else if (!airborne && orca.wasAirborne) {
-        emit({ type: 'orca_leap', position: [x, -0.18, z] });
+        emit({ type: 'orca_leap', position: [orca.endPos[0], -0.22, orca.endPos[2]] });
       }
       orca.wasAirborne = airborne;
+      orca.phaseState = phaseState;
 
       orca.body.setNextKinematicTranslation({ x, y, z });
       orca.body.setNextKinematicRotation(quatFromYawPitch(yaw, pitch));
@@ -874,7 +903,7 @@ export class ObstaclePhysics {
           kind: 'orca' as const,
           position: [p.x, p.y, p.z] as [number, number, number],
           quaternion: [q.x, q.y, q.z, q.w] as [number, number, number, number],
-          stateValue: o.wasAirborne ? 1 : 0,
+          stateValue: o.phaseState,
         };
       }),
       ...this.mines.map((m) => {

@@ -720,11 +720,11 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
       const distToTrack = Math.hypot(cx - nearest.sample.x, cz - nearest.sample.z);
       if (distToTrack < nearest.sample.halfWidth + r * 1.25 + 3.2) continue;
 
-      // Guarantee clear open ocean water around every orca's launch & splash-down points!
+      // Guarantee clear open ocean water around every orca's launch & splash-down zones!
       const blocksOrca = level.orcas.some(
         (o) =>
-          Math.hypot(cx - o.startPos[0], cz - o.startPos[2]) < r + 9.0 ||
-          Math.hypot(cx - o.endPos[0], cz - o.endPos[2]) < r + 9.0
+          Math.hypot(cx - o.startPos[0], cz - o.startPos[2]) < r + 12.5 ||
+          Math.hypot(cx - o.endPos[0], cz - o.endPos[2]) < r + 12.5
       );
       if (blocksOrca) continue;
 
@@ -806,10 +806,19 @@ export function createCourseScenery(scene: THREE.Scene, level: LevelDefinition):
     const fz = 85 - r2 * 560;
     const scale = 1.6 + Math.pow(r3, 1.6) * 4.6;
 
-    // Exclude Starting Pond & entire course corridor generously!
+    // Exclude Starting Pond, entire course corridor & every orca's ocean launch/landing splash zone!
     if (Math.hypot(fx - pond.center[0], fz - pond.center[2]) < pond.radius + scale + 14.0) continue;
     const proj = level.spline.project(fx, fz);
     if (Math.hypot(fx - proj.sample.x, fz - proj.sample.z) < proj.sample.halfWidth + scale + 15.0) continue;
+    if (
+      level.orcas.some(
+        (o) =>
+          Math.hypot(fx - o.startPos[0], fz - o.startPos[2]) < scale + 9.5 ||
+          Math.hypot(fx - o.endPos[0], fz - o.endPos[2]) < scale + 9.5
+      )
+    ) {
+      continue;
+    }
 
     floeMetaArr[placedFloes * 4] = fx;
     floeMetaArr[placedFloes * 4 + 1] = fz;

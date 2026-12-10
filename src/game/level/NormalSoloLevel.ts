@@ -73,10 +73,10 @@ export function buildNormalSoloLevel(): LevelDefinition {
     { x: -46, y: 5.0, z: -320, halfWidth: 9.8, zone: 'ramp', sectionLabel: '冲天冰峰陡坡' },
     { x: -36, y: 9.6, z: -362, halfWidth: 15.2, zone: 'pure_ice', sectionLabel: '10米云巅海象峰' },
     { x: -64, y: 9.6, z: -392, halfWidth: 3.6, zone: 'pure_ice', sectionLabel: '云端刀锋天桥' },
-    { x: -94, y: 5.2, z: -386, halfWidth: 10.4, zone: 'ramp', sectionLabel: '雪崩双层大滑道' },
-    { x: -112, y: 1.0, z: -350, halfWidth: 11.4, zone: 'ramp', sectionLabel: '雪崩双层大滑道' },
-    { x: -102, y: 1.0, z: -308, halfWidth: 11.4, zone: 'pure_ice', sectionLabel: '冲刺回旋直道' },
-    { x: -106, y: 1.0, z: -268, halfWidth: 14.5, zone: 'finish', sectionLabel: '弯月庆典终点港' },
+    { x: -94, y: 4.8, z: -386, halfWidth: 10.4, zone: 'ramp', sectionLabel: '雪崩双层大滑道' },
+    { x: -112, y: 0.0, z: -350, halfWidth: 11.4, zone: 'ramp', sectionLabel: '雪崩双层大滑道' },
+    { x: -102, y: 0.0, z: -308, halfWidth: 11.4, zone: 'pure_ice', sectionLabel: '冲刺回旋直道' },
+    { x: -106, y: 0.0, z: -268, halfWidth: 14.5, zone: 'finish', sectionLabel: '弯月庆典终点港' },
   ];
 
   const spline = new CourseSpline(controlNodes, 20, 18);
@@ -293,8 +293,9 @@ export function buildNormalSoloLevel(): LevelDefinition {
     { id: 'walrus_act4_slide', position: spline.pointAt(finalSlideProj.s + 36, 4.4, 0.56), radius: 1.82, facingY: -2.4, sleeping: true },
   ];
 
-  // 4 Ocean-to-Ocean Parabolic Arc-Leaping Orcas — evenly paced across Acts 2, 3, and 4 (faster cadence in later Acts!)
-  // EVERY single orca launches FROM open sea outside the walls (or wide Crystal Lake) and plunges back into open water!
+  // 4 Strictly Outer-Sea-to-Outer-Sea Parabolic Arc-Leaping Orcas (1 per Act, progressive cadence!)
+  // EVERY single orca launches from deep open sea >= 11.2m OUTSIDE one road wall, vaults cleanly ABOVE both
+  // candy guardrails & road surface, and plunges back into deep open sea >= 11.2m OUTSIDE the opposite wall!
   const makeSeaToSeaOrca = (
     id: string,
     s: number,
@@ -305,7 +306,7 @@ export function buildNormalSoloLevel(): LevelDefinition {
     reverseDir = false
   ): OrcaSpec => {
     const sp = spline.sampleAtS(s);
-    const outSpan = sp.halfWidth + 6.8;
+    const outSpan = sp.halfWidth + 11.2;
     const sign = reverseDir ? -1 : 1;
     return {
       id,
@@ -319,22 +320,14 @@ export function buildNormalSoloLevel(): LevelDefinition {
   };
 
   const orcas: OrcaSpec[] = [
-    // Act 2: Dramatic ocean-to-ocean leap across the Narrow Glacier Footbridge!
-    makeSeaToSeaOrca('orca_act2_bridge', footbridgeMid.s, 4.2, 5.2, 0.5, 2.0, false),
-    // Act 2: Wide open Crystal Lake water-to-water leap!
-    {
-      id: 'orca_act2_lake',
-      startPos: [lakeProj.sample.x - 16, -0.32, lakeProj.sample.z - 8],
-      endPos: [lakeProj.sample.x + 16, -0.32, lakeProj.sample.z - 8],
-      arcHeight: 5.2,
-      period: 5.0,
-      phaseOffset: 2.1,
-      radius: 2.1,
-    },
-    // Act 3: Faster ocean-to-ocean leap over the spiral descent chute!
-    makeSeaToSeaOrca('orca_act3_spiral', spiralDescentProj.s - 2, 4.6, 4.5, 1.2, 2.05, true),
-    // Act 4: Thrilling fast finale ocean-to-ocean leap over the lower avalanche chute!
-    makeSeaToSeaOrca('orca_act4_finale', finalChicaneProj.s - 18, 4.5, 4.1, 0.8, 2.1, false),
+    // Act 1: Sea-to-sea leap cleanly over the Narrow Ice Breeze Canyon (y=0, hw=4.3)!
+    makeSeaToSeaOrca('orca_act1_canyon', canyon1Mid.s, 3.6, 5.4, 0.3, 2.0, false),
+    // Act 2: Dramatic sea-to-sea leap over the Narrow Glacier Footbridge (y=0, hw=4.0)!
+    makeSeaToSeaOrca('orca_act2_bridge', footbridgeMid.s, 3.6, 5.0, 1.4, 2.0, true),
+    // Act 3: Sweeping outer-sea-to-outer-sea leap over the Turquoise Coastal Lagoon entrance (y=0, hw=13.8)!
+    makeSeaToSeaOrca('orca_act3_lagoon', lagoonProj.s - 22, 4.1, 4.6, 0.8, 2.05, false),
+    // Act 4: Thrilling fast finale outer-sea-to-outer-sea leap over the sea-level Sprint Straight (y=0, hw=11.4)!
+    makeSeaToSeaOrca('orca_act4_finale', finalChicaneProj.s - 20, 3.9, 4.2, 2.0, 2.1, true),
   ];
 
   // Polar Wildlife evenly distributed across all 4 Acts (progressive patrol speeds!)

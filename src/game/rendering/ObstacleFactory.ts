@@ -491,8 +491,16 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
     walrusMap.set(w.id, { group, zzzSprite, phase: idx * 0.9 });
   });
 
-  // 8. Cross-Road Parabolic Arc-Leaping Orcas (GLB aligned nose-forward along -Z!)
-  const orcaMap = new Map<string, { orca: THREE.Group; ring: THREE.Mesh }>();
+  // 8. Strictly Outer-Sea-to-Outer-Sea Parabolic Arc-Leaping Orcas (GLB aligned nose-forward along -Z!)
+  const orcaMap = new Map<
+    string,
+    {
+      orca: THREE.Group;
+      ring: THREE.Mesh;
+      startPos: [number, number, number];
+      endPos: [number, number, number];
+    }
+  >();
   for (const o of level.orcas) {
     const orca = new THREE.Group();
     const modelSlot = new THREE.Group();
@@ -503,23 +511,23 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
         instanceScale: o.radius / 2.0,
       })
     );
-    orca.position.set(o.startPos[0], -3.6, o.startPos[2]);
+    orca.position.set(o.startPos[0], -5.2, o.startPos[2]);
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(1.15, 1.85, 28),
+      new THREE.RingGeometry(1.25, 2.05, 28),
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.84,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.set(o.startPos[0], 0.02, o.startPos[2]);
+    ring.position.set(o.startPos[0], -0.22, o.startPos[2]);
     ring.visible = false;
     root.add(orca, ring);
-    orcaMap.set(o.id, { orca, ring });
+    orcaMap.set(o.id, { orca, ring, startPos: [...o.startPos], endPos: [...o.endPos] });
   }
 
   // 9. Polar Wildlife Patrols (Beluga, Harp Seal, Ringed Seal, & Harmless Penguin Squads!)
@@ -675,12 +683,15 @@ export function createObstacleVisuals(scene: THREE.Scene, level: LevelDefinition
           if (!entry) continue;
           entry.orca.position.set(...ob.position);
           entry.orca.quaternion.set(...ob.quaternion);
-          const nearWater = ob.position[1] > -1.4 && ob.position[1] < 1.8;
-          entry.ring.visible = nearWater;
-          if (nearWater) {
-            entry.ring.position.set(ob.position[0], -0.15, ob.position[2]);
-            const pulse = 1 + Math.sin(time * 6.5) * 0.18;
+          // Anchor foaming ocean splash ring strictly at outer-sea startPos (phase 1) or endPos (phase 3)!
+          if (ob.stateValue === 1 || ob.stateValue === 3) {
+            const anchor = ob.stateValue === 1 ? entry.startPos : entry.endPos;
+            entry.ring.visible = true;
+            entry.ring.position.set(anchor[0], -0.22, anchor[2]);
+            const pulse = 1 + Math.sin(time * 7.5) * 0.22;
             entry.ring.scale.set(pulse, pulse, 1);
+          } else {
+            entry.ring.visible = false;
           }
         } else if (
           ob.kind === 'beluga' ||
